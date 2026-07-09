@@ -16,8 +16,33 @@ st.set_page_config(page_title="Agent 辩论记录", page_icon="🧠", layout="wi
 st.title("🧠 多智能体辩论记录")
 st.caption("Hermes XML 结构化 + Bull vs Bear 多轮辩论 + 交易员 + 风控")
 
+# ==================== 运行新辩论 (现场调引擎, klineshare + DeepSeek) ====================
+with st.container(border=True):
+    st.markdown("#### ▶️ 运行新辩论")
+    rc1, rc2 = st.columns([3, 1])
+    new_code = rc1.text_input("股票代码 (6位)", value="688126", key="new_debate_code")
+    rounds = rc2.number_input("辩论轮数", 1, 3, 1, key="new_debate_rounds")
+    if st.button("🚀 运行辩论", type="primary"):
+        code = (new_code or "").strip()
+        if not code:
+            st.warning("请先填股票代码")
+        else:
+            try:
+                with st.spinner(f"多智能体正在辩论 {code} … "
+                                "(三分析师 → 多空 → Judge → 交易员 → 风控, 需十几秒~1分钟)"):
+                    rec = dp.run_new_debate(code, rounds=int(rounds))
+                st.success(f"✅ 完成: {rec['name']}({rec['code']}) → "
+                           f"{rec['final_action'].upper()} (信心 {rec['final_conviction']:.0%})")
+                st.rerun()
+            except Exception as e:
+                st.error(f"运行失败: {e}")
+
 # ==================== 决策列表 ====================
 decisions = dp.get_recent_debates()
+
+if not decisions:
+    st.warning("暂无真实辩论记录。请在上方「运行新辩论」里输入代码, 点 🚀 生成第一条。")
+    st.stop()
 
 st.markdown("### 最近决策")
 dec_options = [f"{d['datetime']}  {d['code']} {d['name']}  →  {d['final_action'].upper()} (信心 {d['final_conviction']:.0%})"
@@ -133,41 +158,9 @@ else:
     st.error(f"⛔ **{risk['action'].upper()}** — {risk['reasoning']}")
 
 with st.expander("🔬 看看完整的原始 XML 输出 (Hermes 格式)"):
-    st.code("""
-<THINKING>宁德时代估值已充分反应国内新能源放缓...</THINKING>
-
-<SCRATCHPAD>
-关键指标:
-- PE / PB / PEG =  22 / 4.5 / 1.1
-- ROE 趋势 = 18% → 19%
-- 自由现金流 = 400 亿+
-</SCRATCHPAD>
-
-<NON_CONSENSUS>
-海外收入占比从 25% 向 40% 切换, 储能 2027 超车动力电池
-</NON_CONSENSUS>
-
-<SECOND_ORDER>
-AI 吃电 → 储能需求 → 大储/工商业储能
-</SECOND_ORDER>
-
-<CROWDING_CHECK>
-公募持仓 8% (已减仓), 卖方 40 家, 一致推荐 62%.
-结论: neutral (可进可退)
-</CROWDING_CHECK>
-
-<CONTRARIAN>
-若大基金减仓 + 卖方下调 3 家 + 跌破 430, 则 oversold reverse
-</CONTRARIAN>
-
-<REASONING>
-1) 海外订单已锁定 2026-2027
-2) 450 估值对应 2026 业绩 22 倍 PE
-3) 北向 5 日净买 32 亿
-</REASONING>
-
-<SCORE>0.42</SCORE>
-<CONVICTION>0.72</CONVICTION>
-<SOLUTION>bullish, action=buy, size_pct=0.12</SOLUTION>
-<EXPLANATION>反补贴落地前仓位适度, 落地后看条款再决定</EXPLANATION>
-""", language="xml")
+    raw_xml = detail.get("raw_xml")
+    if raw_xml:
+        st.code(raw_xml, language="xml")
+    else:
+        st.caption("该记录未保存原始 XML trace (Mock 记录或旧格式)。"
+                   "运行一条新辩论即可看到真实 Hermes XML 输出。")

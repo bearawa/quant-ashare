@@ -54,8 +54,12 @@ class MemoryStore:
 
     @contextmanager
     def _conn(self):
-        c = sqlite3.connect(self.db_path)
+        c = sqlite3.connect(self.db_path, timeout=10)
         c.row_factory = sqlite3.Row
+        # WAL: 读写不互斥 (worker 写 / webapp 读 并发不再抢锁卡顿); busy_timeout 等锁不报错
+        c.execute("PRAGMA journal_mode=WAL")
+        c.execute("PRAGMA busy_timeout=8000")
+        c.execute("PRAGMA synchronous=NORMAL")
         try:
             yield c
             c.commit()
@@ -193,7 +197,7 @@ class MemoryStore:
         with self._conn() as c:
             c.execute("DELETE FROM memories WHERE id = ?", (id,))
 
-    # ---------- Radar 事件专用 (Stock Radar Chrome 扩展上行) ----------
+    # ---------- Radar 事件专用 (新闻拉取/事件上行) ----------
     def add_radar_events(self, events: list[dict]) -> int:
         """批量写入 Radar 事件, 幂等按 source+raw_id 去重.
 

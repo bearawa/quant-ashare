@@ -5,7 +5,7 @@
     python3 scripts/validate_prediction.py --mode close  # 收盘后用日 K (更准)
 
 输出:
-    /Users/page/Desktop/股票/验证_20260422.csv
+    output/验证_20260422.csv
     - 每只股: 0421 预测方向 vs 0422 实际涨跌
     - 分档命中率统计 (🟩/🟢 做多命中率, 🟡/🟥 做空命中率)
     - IC (alpha_z vs 实际收益率的秩相关)
@@ -27,37 +27,22 @@ import numpy as np
 from scipy.stats import spearmanr
 
 ROOT = Path(__file__).resolve().parent.parent
-LARK_BIN = "/opt/homebrew/bin/lark-cli"
 
 env = ROOT / ".env"
 if env.exists():
-    for line in env.read_text().splitlines():
+    for line in env.read_text(encoding="utf-8").splitlines():
         if "=" in line and not line.strip().startswith("#"):
             k, v = line.split("=", 1)
             os.environ.setdefault(k.strip(), v.strip())
 
 SIG_CSV = ROOT / "output" / "paper_trade" / "watchlist_signals" / "2026-04-21.csv"
-OUT_CSV = Path("/Users/page/Desktop/股票/验证_20260422.csv")
-SUMMARY_MD = Path("/Users/page/Desktop/股票/验证摘要_20260422.md")
+OUT_CSV = ROOT / "output" / "验证_20260422.csv"
+SUMMARY_MD = ROOT / "output" / "验证摘要_20260422.md"
 
 
-def send_lark(markdown: str) -> bool:
-    """推送 markdown 消息到飞书."""
-    user_id = os.environ.get("LARK_USER_OPEN_ID",
-                              "ou_5be0f87dc7cec796b7ea97d0a9b5302f")
-    cmd = [str(LARK_BIN), "im", "+messages-send",
-           "--as", "user", "--user-id", user_id,
-           "--markdown", markdown]
-    try:
-        env = {**os.environ, "PATH": f"/opt/homebrew/bin:{os.environ.get('PATH', '/usr/local/bin:/usr/bin:/bin')}"}
-        rc = subprocess.run(cmd, capture_output=True, text=True, timeout=30, env=env)
-        if rc.returncode == 0:
-            print("✓ 飞书已送达")
-            return True
-        print(f"❌ 飞书失败: {rc.stderr[:200]}")
-    except Exception as e:
-        print(f"❌ 飞书异常: {e}")
-    return False
+def send_lark(md, user_id=None, dry_run=False):  # 微信推送(原飞书 lark-cli 已下线)
+    from notifier.wechat import send
+    return send(md, dry_run=dry_run)
 
 
 def fetch_spot_em() -> pd.DataFrame:
@@ -171,7 +156,7 @@ def main():
     if "排名" not in pred_full.columns:
         pred_full["排名"] = range(1, len(pred_full) + 1)
     # 从预测报告里取完整列
-    full_pred_csv = Path("/Users/page/Desktop/股票/预测_20260421_for_0422.csv")
+    full_pred_csv = ROOT / "output" / "预测_20260421_for_0422.csv"
     if full_pred_csv.exists():
         full = pd.read_csv(full_pred_csv)
         full["code"] = full["股票代码"].astype(str).str.zfill(6)

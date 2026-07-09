@@ -51,7 +51,7 @@ st.divider()
 
 
 # ==================== 主题评分 + 资金分配 ====================
-st.subheader("🎯 主题评分 (综合政策 + 巨头 + 地缘信号)")
+st.subheader("🎯 主题评分 (按行业聚合当日推荐)")
 
 themes = dp.get_theme_scores()
 alloc = dp.get_portfolio_allocation()
@@ -63,6 +63,8 @@ with left:
         column_config={
             "总分":   st.column_config.ProgressColumn(
                 "综合分", min_value=0, max_value=10, format="%.2f"),
+            "个股数": st.column_config.NumberColumn("个股数", format="%d"),
+            # 以下列仅 mock 回退时存在, real 模式无 (column_config 自动忽略缺失列)
             "政策":   st.column_config.NumberColumn("政策", format="%.1f"),
             "巨头":   st.column_config.NumberColumn("巨头", format="%.1f"),
             "地缘":   st.column_config.NumberColumn("地缘", format="%.1f"),
@@ -107,15 +109,18 @@ st.dataframe(
     column_config={
         "模型分": st.column_config.ProgressColumn(
             min_value=0, max_value=1, format="%.2f"),
-        "仓位":   st.column_config.NumberColumn(format="%.1f%%"),
+        "仓位":   st.column_config.NumberColumn(format="%.0f%%"),
         "参考价": st.column_config.NumberColumn(format="%.2f"),
     },
     height=min(42 * (len(signals) + 1), 680),
 )
 
 st.caption(
-    "信号说明: **模型分** = LightGBM 预测的 forward return 分位; "
-    "**动作** 由 regime + 风控过滤得出; **仓位** 为凯利公式建议."
+    "信号说明: **模型分** = 因子综合分归一化 (量价6因子 rev5/mom20/lowvol20/maxret20/illiq20/amt_trend "
+    "+ 量能/板块热度 + 基本面质量-价值 PE/PB/ROE), **非 LightGBM**; "
+    "**动作** 由盘中触发状态 (_track_state) + 辩论否决得出; "
+    "**仓位** = 按模型分分档的建议仓位 (≤12%, 遵守单票 15% 上限). "
+    "数据源: daily_advisor 每日 daily_report。"
 )
 
 with st.expander("📖 如何解读这些信号"):

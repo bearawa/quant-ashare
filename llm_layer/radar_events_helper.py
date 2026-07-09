@@ -22,7 +22,7 @@ from utils.logger import logger
 
 
 def _event_match_level(event: MemoryRecord, code: str, name: str) -> int:
-    """0 = 无关; 1 = 模糊名匹配; 2 = triage entity code 匹配; 3 = deep target 命中."""
+    """0 = 无关; 1 = 模糊名匹配; 2 = 事件代码/triage entity 命中; 3 = deep target 命中."""
     a = event.metadata.get("analysis") or {}
     d = a.get("deep") or {}
     tr = a.get("triage") or {}
@@ -30,6 +30,10 @@ def _event_match_level(event: MemoryRecord, code: str, name: str) -> int:
     for t in d.get("targets", []) or []:
         if (t.get("code") or "").strip() == code:
             return 3
+
+    # 原始事件已解析出该代码 (news_feed 名称→代码), 无需等 triage/deep 就能命中
+    if code and (getattr(event, "code", "") or "").strip() == code:
+        return 2
 
     for e in tr.get("entities", []) or []:
         if (e.get("code") or "").strip() == code:

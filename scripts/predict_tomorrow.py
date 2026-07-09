@@ -46,7 +46,7 @@ os.chdir(ROOT)
 # 加载 .env
 _env = ROOT / ".env"
 if _env.exists():
-    for line in _env.read_text().splitlines():
+    for line in _env.read_text(encoding="utf-8").splitlines():
         line = line.strip()
         if not line or line.startswith("#") or "=" not in line:
             continue
@@ -704,23 +704,9 @@ def render_report(regime: dict, composed: pd.DataFrame,
 
 
 # ==================== [7] 推送 ====================
-def push_lark(md: str, dry_run: bool = False) -> bool:
-    if dry_run:
-        log("dry-run, 不推飞书")
-        return True
-    USER_ID = os.environ.get("LARK_USER_OPEN_ID",
-                             "ou_5be0f87dc7cec796b7ea97d0a9b5302f")
-    cmd = ["lark-cli", "im", "+messages-send",
-           "--as", "bot", "--user-id", USER_ID, "--markdown", md]
-    try:
-        p = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
-        if p.returncode == 0:
-            log("✓ 飞书已送达")
-            return True
-        log(f"❌ 飞书失败: {p.stderr[:200]}")
-    except Exception as e:
-        log(f"❌ 飞书异常: {e}")
-    return False
+def push_lark(md, dry_run=False):  # 微信推送(原飞书 lark-cli 已下线)
+    from notifier.wechat import send
+    return send(md, dry_run=dry_run)
 
 
 # ==================== main ====================
@@ -742,7 +728,7 @@ def main():
                     help="用 N 元全新空仓模拟 gate 检查 (而非真账户). "
                          "推荐 1e6. 默认 None = 用真账户状态")
     ap.add_argument("--watchlist-csv",
-                    default="/Users/page/Desktop/股票/股票自选.csv")
+                    default=str(ROOT / "config" / "股票自选.csv"))
     ap.add_argument("--out-prefix", default="/tmp/predict_tomorrow")
     args = ap.parse_args()
 

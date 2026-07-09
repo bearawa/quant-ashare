@@ -41,7 +41,7 @@ import yaml
 
 env = Path(__file__).resolve().parent.parent / ".env"
 if env.exists():
-    for line in env.read_text().splitlines():
+    for line in env.read_text(encoding="utf-8").splitlines():
         if "=" in line and not line.strip().startswith("#"):
             k, v = line.split("=", 1)
             os.environ.setdefault(k.strip(), v.strip())
@@ -49,7 +49,6 @@ if env.exists():
 from data_adapter.em_direct import bulk_fetch_daily
 
 ROOT = Path(__file__).resolve().parent.parent
-LARK_BIN = "/opt/homebrew/bin/lark-cli"
 CACHE = ROOT / "cache"
 PAPER = ROOT / "output" / "paper_trade"
 
@@ -384,24 +383,15 @@ def main():
         print(f"    {name_map.get(code, code):<8} ¥{row['latest_close']:>7.2f}  "
               f"z={row['alpha_z']:+.2f}  [{row['driver_sign']}{row['top_driver']}]")
 
-    # 飞书 (watchlist 推荐独立于 paper_trade 账户, 用 100 万参考资金)
+    # 微信推送 (watchlist 推荐独立于 paper_trade 账户, 用 100 万参考资金)
     report = build_professional_report(sig_df, name_map, REFERENCE_CAPITAL)
-    print(f"\n{'='*64}\n飞书消息内容:\n{'='*64}")
+    print(f"\n{'='*64}\n推送消息内容:\n{'='*64}")
     print(report)
 
+    from notifier.wechat import send
+    ok = send(report, title="自选池信号", dry_run=args.dry_run_lark)
     if not args.dry_run_lark:
-        import subprocess
-        user_id = os.environ.get("LARK_USER_OPEN_ID",
-                                   "ou_5be0f87dc7cec796b7ea97d0a9b5302f")
-        cmd = [str(LARK_BIN), "im", "+messages-send",
-               "--as", "user", "--user-id", user_id,
-               "--markdown", report]
-        env = {**os.environ, "PATH": f"/opt/homebrew/bin:{os.environ.get('PATH', '/usr/local/bin:/usr/bin:/bin')}"}
-        rc = subprocess.run(cmd, capture_output=True, text=True, timeout=30, env=env)
-        if rc.returncode == 0:
-            print(f"\n✓ 飞书已送达")
-        else:
-            print(f"\n❌ 飞书失败: {rc.stderr[:200]}")
+        print(f"\n{'✓ 微信已送达' if ok else '❌ 微信推送失败'}")
 
     # 存最新信号 csv 便于历史追溯
     out_csv = PAPER / "watchlist_signals" / f"{datetime.now().strftime('%Y-%m-%d')}.csv"

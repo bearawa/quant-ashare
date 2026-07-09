@@ -6,6 +6,8 @@ __pycache__/
 venv/
 .env
 .env.local
+# 含 klineshare 行情 API key, 禁止提交 (.gitignore 不支持行尾注释, 注释须单独一行)
+.mcp.json
 
 cache/
 qlib_data/

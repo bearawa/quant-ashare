@@ -28,7 +28,7 @@ sys.path.insert(0, str(ROOT))
 
 _env = ROOT / ".env"
 if _env.exists():
-    for line in _env.read_text().splitlines():
+    for line in _env.read_text(encoding="utf-8").splitlines():
         line = line.strip()
         if not line or line.startswith("#") or "=" not in line:
             continue
@@ -39,7 +39,6 @@ from utils.logger import logger  # noqa: E402
 from memory.storage import MemoryStore  # noqa: E402
 
 
-DEFAULT_LARK_USER = "ou_5be0f87dc7cec796b7ea97d0a9b5302f"
 
 
 # ==================== 数据聚合 ====================
@@ -232,26 +231,9 @@ def render_markdown(agg: dict, min_conf: float, top: int,
 
 
 # ==================== 飞书推送 ====================
-def send_lark(markdown: str, user_id: str, dry_run: bool = False) -> bool:
-    if dry_run:
-        print(markdown)
-        return True
-    cmd = ["lark-cli", "im", "+messages-send",
-           "--as", "user", "--user-id", user_id,
-           "--markdown", markdown]
-    try:
-        p = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
-    except FileNotFoundError:
-        logger.error("lark-cli 未安装. 先执行 `brew install lark-cli` 或参考项目 README.")
-        return False
-    except subprocess.TimeoutExpired:
-        logger.error("lark-cli 超时 (30s)")
-        return False
-    if p.returncode == 0:
-        logger.info(f"✓ 飞书已送达 ({len(markdown)} 字)")
-        return True
-    logger.error(f"❌ lark-cli rc={p.returncode}: {(p.stdout + p.stderr)[:300]}")
-    return False
+def send_lark(md, user_id=None, dry_run=False):  # 微信推送(原飞书 lark-cli 已下线)
+    from notifier.wechat import send
+    return send(md, dry_run=dry_run)
 
 
 # ==================== main ====================
@@ -266,7 +248,7 @@ def main():
     ap.add_argument("--dry-run", action="store_true",
                     help="只打印 markdown, 不发飞书")
     ap.add_argument("--to", type=str,
-                    default=os.environ.get("LARK_USER_OPEN_ID", DEFAULT_LARK_USER))
+                    default=None)
     ap.add_argument("--title-prefix", type=str, default="",
                     help="标题前缀, 比如 [测试] [盘中] [盘后]")
     args = ap.parse_args()

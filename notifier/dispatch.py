@@ -32,29 +32,19 @@ if _env.exists():
 
 from analyst.brief_builder import build
 from analyst.im_formatter import format_im
-from notifier import feishu_client
+from notifier.wechat import send as send_wechat
 from utils.logger import logger
 
-_DEFAULT_USER = "ou_5be0f87dc7cec796b7ea97d0a9b5302f"
-
-
 def main() -> int:
-    ap = argparse.ArgumentParser(description="A股分析师简报推送")
+    ap = argparse.ArgumentParser(description="A股分析师简报推送 (微信/Server酱)")
     ap.add_argument("--date", default=datetime.now().strftime("%Y-%m-%d"))
     ap.add_argument("--top-n", type=int, default=3,
                     help="明日关注 Top N, 默认 3")
-    ap.add_argument("--user-id", default=os.environ.get("LARK_USER_OPEN_ID", _DEFAULT_USER),
-                    help="飞书接收者 open_id")
     ap.add_argument("--dry-run", action="store_true",
-                    help="不发送飞书, 只打印 Markdown 到 stdout")
+                    help="不推送, 只打印 Markdown 到 stdout")
     args = ap.parse_args()
 
-    # 1. Preflight
-    if not args.dry_run and not feishu_client.auth_preflight():
-        logger.error("auth preflight 失败, 请运行 `lark-cli auth login`")
-        return 10
-
-    # 2. Build brief
+    # 1. Build brief
     try:
         brief = build(args.date, top_n=args.top_n)
     except Exception as e:
@@ -68,12 +58,8 @@ def main() -> int:
         logger.exception(f"format_im 失败: {e}")
         return 1
 
-    if args.dry_run:
-        print(markdown)
-        return 0
-
-    # 4. Send IM
-    ok = feishu_client.send_im(args.user_id, markdown)
+    # 3. 推送微信
+    ok = send_wechat(markdown, title=f"A股分析师简报 {args.date}", dry_run=args.dry_run)
     return 0 if ok else 1
 
 

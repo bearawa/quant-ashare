@@ -16,8 +16,6 @@
     python3 scripts/cron_daily.py --dry-run-lark      # 不发飞书
     python3 scripts/cron_daily.py --test-notify       # 只测飞书
 
-环境:
-    LARK_USER_OPEN_ID 或默认 ou_5be0f87dc7cec796b7ea97d0a9b5302f
 """
 from __future__ import annotations
 
@@ -30,16 +28,11 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-# cron 环境 PATH 很简陋, 硬加 homebrew/本地 bin
-_extra_path = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"]
-os.environ["PATH"] = ":".join(_extra_path + [os.environ.get("PATH", "")])
-
 ROOT = Path(__file__).resolve().parent.parent
+import sys as _sys; _sys.path.insert(0, str(ROOT))
 LOG_DIR = ROOT / "logs"
 LOG_DIR.mkdir(exist_ok=True)
 PAPER = ROOT / "output" / "paper_trade"
-
-DEFAULT_LARK_USER = "ou_5be0f87dc7cec796b7ea97d0a9b5302f"
 
 
 def log(msg: str, logfile=None):
@@ -135,19 +128,9 @@ def build_leak_report(passed: bool, output: str) -> str:
             f"```\n{snippet}\n```\n\n请立即检查!")
 
 
-def send_lark(markdown: str, user_id: str, dry_run: bool = False) -> bool:
-    if dry_run:
-        log(f"[dry-run] 飞书消息:\n{markdown}")
-        return True
-    cmd = ["lark-cli", "im", "+messages-send",
-           "--as", "user", "--user-id", user_id,
-           "--markdown", markdown]
-    rc, out = run_cmd(cmd, timeout=30)
-    if rc == 0:
-        log(f"✓ 飞书已送达")
-        return True
-    log(f"❌ 飞书发送失败 (rc={rc}): {out[:200]}")
-    return False
+def send_lark(md, user_id=None, dry_run=False):  # 微信推送(原飞书 lark-cli 已下线)
+    from notifier.wechat import send
+    return send(md, dry_run=dry_run)
 
 
 def git_commit_push(logfile=None, dry_run: bool = False) -> bool:
@@ -188,7 +171,6 @@ def main_daily(args):
         log(f"🌅 Cron daily @ {today}", logfile)
         log(f"{'='*64}", logfile)
 
-        user_id = os.environ.get("LARK_USER_OPEN_ID", DEFAULT_LARK_USER)
 
         # 1. 数据更新
         if not args.skip_data:
@@ -212,7 +194,7 @@ def main_daily(args):
         if rc != 0:
             log(f"❌ paper trade 失败, 发送错误通知", logfile)
             send_lark(build_error_report("paper_trade_runner", out),
-                       user_id, args.dry_run_lark)
+                       dry_run=args.dry_run_lark)
             # paper trade 失败不阻断 watchlist signal, 继续
 
         # 3. watchlist signal (专业买卖信号, 独立于 paper trade)
@@ -224,7 +206,7 @@ def main_daily(args):
         if rc_ws != 0:
             log(f"⚠️  watchlist signal 失败 (rc={rc_ws})", logfile)
             send_lark(build_error_report("watchlist_signal", out_ws),
-                       user_id, args.dry_run_lark)
+                       dry_run=args.dry_run_lark)
         # watchlist_signal.py 内部会自己发飞书, 这里不重复发
 
         # 4. git push
@@ -240,7 +222,7 @@ def main_daily(args):
         if account_path.exists():
             acc = json.loads(account_path.read_text(encoding="utf-8"))
             report = build_report(acc)
-            send_lark(report, user_id, args.dry_run_lark)
+            send_lark(report, dry_run=args.dry_run_lark)
         else:
             log(f"⚠️  无 account.json, 跳过账户通知", logfile)
 
@@ -250,7 +232,6 @@ def main_daily(args):
         analyst_cmd = [
             "python3", "-m", "notifier.dispatch",
             "--date", datetime.now().strftime("%Y-%m-%d"),
-            "--user-id", user_id,
         ]
         if args.dry_run_lark:
             analyst_cmd.append("--dry-run")
@@ -260,7 +241,7 @@ def main_daily(args):
         elif rc_an != 0:
             log(f"⚠️  分析师层异常 rc={rc_an}", logfile)
             send_lark(build_error_report("analyst_dispatch", out_an),
-                       user_id, args.dry_run_lark)
+                       dry_run=args.dry_run_lark)
         else:
             log("✓ 分析师简报已推送", logfile)
 
@@ -269,7 +250,6 @@ def main_daily(args):
         batch_cmd = [
             "python3", "scripts/batch_scan.py",
             "--top", "20", "--bottom", "10",
-            "--user-id", user_id,
         ]
         if args.dry_run_lark:
             batch_cmd.append("--dry-run")
@@ -280,7 +260,7 @@ def main_daily(args):
         elif rc_bs != 0:
             log(f"⚠️  批量扫描异常 rc={rc_bs}", logfile)
             send_lark(build_error_report("batch_scan", out_bs),
-                       user_id, args.dry_run_lark)
+                       dry_run=args.dry_run_lark)
         else:
             log("✓ 批量扫描已推送", logfile)
 
@@ -298,21 +278,19 @@ def main_leak_check(args):
             ["python3", "tests/test_leak_detector.py"],
             logfile, timeout=600,
         )
-        user_id = os.environ.get("LARK_USER_OPEN_ID", DEFAULT_LARK_USER)
         report = build_leak_report(rc == 0, out)
-        send_lark(report, user_id, args.dry_run_lark)
+        send_lark(report, dry_run=args.dry_run_lark)
         return rc
 
 
 def main_test_notify(args):
     """只测飞书发送."""
-    user_id = os.environ.get("LARK_USER_OPEN_ID", DEFAULT_LARK_USER)
     msg = (f"🧪 **Cron 通道测试**\n\n"
            f"时间: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n"
            f"主机: {os.uname().nodename}\n"
            f"项目: `{ROOT}`\n\n"
            f"若收到此消息, 每日通知链路正常。")
-    ok = send_lark(msg, user_id, args.dry_run_lark)
+    ok = send_lark(msg, dry_run=args.dry_run_lark)
     return 0 if ok else 1
 
 

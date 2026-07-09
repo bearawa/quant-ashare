@@ -4,8 +4,7 @@
     - 自动扫描 output/*.html, 按修改时间倒序
     - 区分: compare (对比) / baseline / alpha158_barra / research (单次)
     - 支持:
-        · 一键运行对比实验 (run_compare.py)
-        · 一键运行单次研究 (run_real_research.py)
+        · 一键运行单次研究 (run_real_research_v5.py, 产出 output/research_v4_*.md)
     - iframe 嵌入 HTML, 保持原交互 (plotly 可缩放)
 """
 from __future__ import annotations
@@ -52,27 +51,33 @@ def _label_for(p: Path) -> tuple[str, str]:
 
 
 # ---------- 顶部: 运行新实验 ----------
-with st.expander("▶ 运行新实验", expanded=False):
+with st.expander("▶ 运行新实验 (单次研究)", expanded=False):
+    st.caption(
+        "跑 run_real_research_v5.py, 产出 Markdown 报告到 "
+        "output/research_v4_*.md. 注意: 该脚本输出 .md, 不会出现在下方的 "
+        "HTML 报告列表里, 结果见运行完成后的 stdout 与报告路径."
+    )
     col1, col2, col3 = st.columns(3)
     with col1:
-        exp_type = st.selectbox(
-            "实验类型",
-            options=["对比实验 (baseline vs Alpha158)",
-                      "单次研究 (默认)"],
-            index=0,
-        )
+        pool = st.number_input("股票池 (--pool)", min_value=50, max_value=2000,
+                                value=500, step=50)
+        top = st.number_input("多头比例 (--top)", min_value=0.01, max_value=0.5,
+                              value=0.05, step=0.01, format="%.2f")
     with col2:
-        n_stocks = st.number_input("股票数", min_value=5, max_value=25,
-                                     value=15, step=5)
+        start_date = st.text_input("开始日期 (--start)", value="20230101")
+        reb = st.number_input("调仓周期天 (--reb)", min_value=1, max_value=120,
+                              value=30, step=5)
     with col3:
-        start_date = st.text_input("开始日期", value="20240101")
+        end_date = st.text_input("结束日期 (--end)", value="20260420")
 
     if st.button("🚀 开始运行 (几分钟, 拉真实数据)"):
-        script = ("scripts/run_compare.py"
-                  if "对比" in exp_type
-                  else "scripts/run_real_research.py")
-        cmd = [sys.executable, str(PROJECT_ROOT / script),
-               "--n", str(int(n_stocks)), "--start", start_date]
+        cmd = [sys.executable,
+               str(PROJECT_ROOT / "scripts" / "run_real_research_v5.py"),
+               "--pool", str(int(pool)),
+               "--start", start_date,
+               "--end", end_date,
+               "--top", str(float(top)),
+               "--reb", str(int(reb))]
         with st.spinner("运行中, 拉日线 + 跑 pipeline..."):
             try:
                 result = subprocess.run(
@@ -80,9 +85,8 @@ with st.expander("▶ 运行新实验", expanded=False):
                     capture_output=True, text=True, timeout=600,
                 )
                 if result.returncode == 0:
-                    st.success("✅ 完成! 下方报告列表已刷新")
+                    st.success("✅ 完成! 报告已写入 output/research_v4_*.md")
                     st.code(result.stdout[-1500:], language="text")
-                    st.rerun()
                 else:
                     st.error(f"运行失败 (returncode={result.returncode})")
                     st.code(result.stderr[-2000:], language="text")
@@ -92,8 +96,8 @@ with st.expander("▶ 运行新实验", expanded=False):
 # ---------- 报告列表 + 预览 ----------
 if not html_files:
     st.info(
-        "📝 还没有报告. 点击上方 ▶ 运行新实验, "
-        "或命令行跑: `python scripts/run_compare.py`"
+        "📝 output/ 下暂无 HTML 报告. 点击上方 ▶ 运行新实验 (产出 .md), "
+        "或命令行跑: `python scripts/run_real_research_v5.py`"
     )
     st.stop()
 

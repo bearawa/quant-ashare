@@ -73,6 +73,7 @@ def get_today_signals(top_k: int = 20) -> pd.DataFrame:
         "代码", "名称", "模型分", "动作", "仓位", "主题", "参考价",
     ])
     df["主题"] = df["主题"].apply(lambda x: ", ".join(x) if x else "-")
+    df["仓位"] = (df["仓位"] * 100).round(0)   # 转百分数, 对齐 real (页面 %.0f%% 显示)
     df.insert(0, "排名", range(1, len(df) + 1))
     return df.head(top_k)
 
@@ -165,107 +166,6 @@ def get_stock_info(code: str) -> dict:
     })
     base["code"] = code
     return base
-
-
-# ==================== Agent 辩论 ====================
-def get_recent_debates() -> list[dict]:
-    """最近 N 次多智能体决策的辩论记录."""
-    return [
-        {
-            "id": "dec_20260420_300750",
-            "datetime": "2026-04-20 15:30",
-            "code": "300750",
-            "name": "宁德时代",
-            "final_action": "buy",
-            "final_conviction": 0.72,
-            "final_score": 0.42,
-            "risk_decision": "approve",
-        },
-        {
-            "id": "dec_20260420_688256",
-            "datetime": "2026-04-20 15:28",
-            "code": "688256",
-            "name": "寒武纪",
-            "final_action": "buy",
-            "final_conviction": 0.68,
-            "final_score": 0.51,
-            "risk_decision": "modify",
-        },
-        {
-            "id": "dec_20260420_600519",
-            "datetime": "2026-04-20 15:20",
-            "code": "600519",
-            "name": "贵州茅台",
-            "final_action": "hold",
-            "final_conviction": 0.45,
-            "final_score": 0.12,
-            "risk_decision": "approve",
-        },
-    ]
-
-
-def get_debate_detail(decision_id: str) -> dict:
-    """单次决策的完整辩论日志."""
-    return {
-        "id": decision_id,
-        "code": "300750",
-        "name": "宁德时代",
-        "analysts": {
-            "fundamental": {
-                "view": "bullish",
-                "score": 0.45,
-                "thinking": "宁德时代估值已充分反应国内新能源放缓,但海外扩张(匈牙利/墨西哥/泰国)是第二增长曲线.",
-                "reasoning": "1) 海外收入占比从 25% 向 40% 切换;  2) 储能业务 2027 年有望超车动力电池;  3) 麒麟电池 + 凝聚态电池技术壁垒仍在.",
-                "risk": "欧盟反补贴关税 + 国内集采压力",
-            },
-            "technical": {
-                "view": "neutral",
-                "score": 0.15,
-                "thinking": "突破 440 颈线但量能不足,需要 500 亿成交额确认.",
-                "reasoning": "MA20 上行但距离前高 15%, 布林中轨震荡, MACD 即将金叉.",
-                "risk": "若跌破 430 则形态失效",
-            },
-            "sentiment": {
-                "view": "bullish",
-                "score": 0.55,
-                "thinking": "北向近 5 日净买入 32 亿, 融资余额上升 8%, 机构调研 8 次激增.",
-                "reasoning": "外资回流新能源板块, 机构关注度回归.",
-                "risk": "若北向单日转出则要警惕",
-            },
-        },
-        "debate_rounds": [
-            {
-                "round": 0,
-                "bull": "三面综合看多, 海外+储能+外资共振, 建议目标位 520",
-                "bear": "短期量能不足, 估值仍高, 450-480 是短期顶",
-            },
-            {
-                "round": 1,
-                "bull": "回应空头: 海外订单已锁定 2026-2027, 450 估值对应 2026 业绩只有 22 倍 PE, 不高",
-                "bear": "反驳: 欧盟反补贴关税 12 月生效, 海外订单可能重谈, 220 亿利润下修风险",
-            },
-        ],
-        "judge": {
-            "solution": "bullish",
-            "score": 0.42,
-            "conviction": 0.72,
-            "reasoning": "海外+储能双线兑现节奏强于风险因素, 空头反补贴担忧已 price-in",
-            "explanation": "12 月反补贴落地之前, 仓位适度配置; 反补贴结果公布后根据条款再决定是否加仓",
-        },
-        "trader": {
-            "action": "buy",
-            "size_pct": 0.12,
-            "entry_price": 451.0,
-            "stop_loss_price": 425.0,
-            "take_profit_price": 520.0,
-            "holding_days": 20,
-            "reasoning": "按凯利建议仓位 12%, 止损 5.8%, 目标收益 15%",
-        },
-        "risk_review": {
-            "action": "approve",
-            "reasoning": "当日仓位总计 38%, 行业集中度 18% 未超 30% 红线; 通过",
-        },
-    }
 
 
 # ==================== 回测 ====================

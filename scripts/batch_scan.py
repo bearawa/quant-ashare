@@ -38,7 +38,7 @@ os.chdir(ROOT)
 # 加载 .env
 _env = ROOT / ".env"
 if _env.exists():
-    for line in _env.read_text().splitlines():
+    for line in _env.read_text(encoding="utf-8").splitlines():
         line = line.strip()
         if not line or line.startswith("#") or "=" not in line:
             continue
@@ -94,13 +94,12 @@ from llm_layer.agents import _LLMBackend
 from llm_layer import xml_parser as xp
 from llm_layer.prompts_shortline import SHORTLINE_PICK_PROMPT
 
-from notifier import feishu_client
+from notifier.wechat import send as _wechat_send
 from utils.logger import logger
 
 OUTPUT_DIR = ROOT / "output" / "batch_scan"
 OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
-DEFAULT_CSV = Path("/Users/page/Desktop/股票/股票名称_代码.csv")
-DEFAULT_USER = "ou_5be0f87dc7cec796b7ea97d0a9b5302f"
+DEFAULT_CSV = ROOT / "config" / "股票名称_代码.csv"
 
 
 # ========== 1. 读 CSV ==========
@@ -305,6 +304,10 @@ _BACKEND_MODELS: dict[str, tuple[str, str]] = {
     "zhizengzeng": ("zhizengzeng", "gpt-5.4-mini"),
     "gpt5-mini":   ("zhizengzeng", "gpt-5.4-mini"),
     "gemini3":     ("zhizengzeng", "gemini-3-flash-preview"),
+    # DMXAPI 聚合器 (DMXAPI_API_KEY). 本项目实际配了这个 key, 默认走 Gemini flash.
+    "dmx-gemini":  ("dmxapi",      "gemini-3-flash-preview"),
+    "dmx-gemini-pro": ("dmxapi",   "gemini-2.5-pro"),
+    "dmx-gpt":     ("dmxapi",      "gpt-4o-mini"),
     "mock":        ("mock",        "mock"),
 }
 
@@ -428,7 +431,6 @@ def main() -> int:
     ap.add_argument("--bottom", type=int, default=10, help="LLM 分析 Bottom N")
     ap.add_argument("--no-llm", action="store_true", help="跳过 LLM 精分析")
     ap.add_argument("--dry-run", action="store_true", help="不发飞书")
-    ap.add_argument("--user-id", default=os.environ.get("LARK_USER_OPEN_ID", DEFAULT_USER))
     ap.add_argument("--concurrency", type=int, default=6)
     args = ap.parse_args()
 
@@ -484,11 +486,7 @@ def main() -> int:
         print(md)
         return 0
 
-    if not feishu_client.auth_preflight():
-        logger.error("auth preflight 失败")
-        return 10
-
-    ok = feishu_client.send_im(args.user_id, md)
+    ok = _wechat_send(md, title="批量扫描", dry_run=args.dry_run)
     return 0 if ok else 1
 
 

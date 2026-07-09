@@ -50,6 +50,7 @@ class _LLMBackend:
         DEEPSEEK_API_KEY, MOONSHOT_API_KEY, DASHSCOPE_API_KEY, ZHIPUAI_API_KEY
         OPENROUTER_API_KEY
         ZHIZENGZENG_API_KEY   # 智增增代理, 一个 key 覆盖 GPT/Gemini/Claude, 文档 https://doc.zhizengzeng.com/
+        DMXAPI_API_KEY        # DMXAPI 聚合器, 一个 key 覆盖 GPT/Claude/Gemini, base_url https://www.dmxapi.cn/v1
     """
 
     # 智增增文档: base_url 默认 /v1 就是 OpenAI 兼容格式, 能同时走 GPT 和 Gemini
@@ -65,6 +66,10 @@ class _LLMBackend:
         "openrouter":  ("OPENROUTER_API_KEY",  "https://openrouter.ai/api/v1"),
         "zhizengzeng": ("ZHIZENGZENG_API_KEY", "https://api.zhizengzeng.com/v1"),
         "zzz":         ("ZHIZENGZENG_API_KEY", "https://api.zhizengzeng.com/v1"),
+        # DMXAPI: OpenAI 兼容聚合器, 一个 key 覆盖 GPT/Claude/Gemini. base_url 默认已对齐 .env,
+        # 如需改走别的中转, 设 DMXAPI_API_KEY_BASE_URL 覆盖.
+        "dmxapi":      ("DMXAPI_API_KEY",      "https://www.dmxapi.cn/v1"),
+        "dmx":         ("DMXAPI_API_KEY",      "https://www.dmxapi.cn/v1"),
     }
 
     def __init__(self, backend: str = "anthropic",
@@ -237,23 +242,32 @@ class TradingAgentTeam:
 
     # ---------- 研究员多轮辩论 ----------
     def debate(self, code: str, fund: dict, tech: dict, sent: dict,
-               event: dict | None = None) -> dict:
+               event: dict | None = None, facts: str = "") -> dict:
         debate_log = []
 
-        event_solution = (event or {}).get("solution") or "(无事件信号)"
+        # 分析师视图带上一句话依据 (explanation), 让辩论看到"结论+理由"而非仅一个词
+        def _view(a: dict) -> str:
+            sol = a.get("solution", "")
+            exp = (a.get("explanation") or "").strip()
+            return f"{sol} — {exp}" if exp else sol
+
+        evidence = facts or "(未提供事实底稿)"
+        event_solution = _view(event) if event else "(无事件信号)"
         bull_p = prompts.RESEARCHER_INITIAL_BULL_PROMPT.format(
             code=code,
-            fundamental_view=fund.get("solution", ""),
-            technical_view=tech.get("solution", ""),
-            sentiment_view=sent.get("solution", ""),
+            fundamental_view=_view(fund),
+            technical_view=_view(tech),
+            sentiment_view=_view(sent),
             event_view=event_solution,
+            evidence=evidence,
         )
         bear_p = prompts.RESEARCHER_INITIAL_BEAR_PROMPT.format(
             code=code,
-            fundamental_view=fund.get("solution", ""),
-            technical_view=tech.get("solution", ""),
-            sentiment_view=sent.get("solution", ""),
+            fundamental_view=_view(fund),
+            technical_view=_view(tech),
+            sentiment_view=_view(sent),
             event_view=event_solution,
+            evidence=evidence,
         )
         bull_raw = self.bull.chat(bull_p)
         bear_raw = self.bear.chat(bear_p)
@@ -389,9 +403,15 @@ class TradingAgentTeam:
             )
             event = None
 
-        # 2. 多轮辩论 (event 为 None 时 debate 里按默认占位处理)
+        # 2. 多轮辩论 (透传真实事实底稿, 让多空引用真数据而非空对空)
+        facts = (
+            f"【基本面/估值】{fundamentals}\n"
+            f"【技术/量价】{indicators}\n"
+            f"【量化因子分(模型)】{factor_score}\n"
+            f"【情绪/资金】{sentiment_data}"
+        )
         researcher = await asyncio.to_thread(
-            self.debate, code, fund, tech, sent, event,
+            self.debate, code, fund, tech, sent, event, facts,
         )
         conviction = researcher.get("conviction") or 0.5
         score = researcher.get("score") or 0.0

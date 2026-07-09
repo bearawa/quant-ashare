@@ -229,8 +229,8 @@ _TRIAGE_PROMPT = """你是一个 A 股量化新闻事件分类器. 输入一条 
 
 === 待分类事件 ===
 source: {source}
-code(扩展猜测): {code}
-score(扩展关键词分): {score}
+code(抓取猜测): {code}
+score(关键词分): {score}
 tags: {tags}
 title: {title}
 content: {content}

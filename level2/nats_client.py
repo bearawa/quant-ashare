@@ -144,7 +144,9 @@ class Level2NatsClient:
         from .config_validator import validate_level2_config
         validated = validate_level2_config(self.cfg)
         urls = validated.urls
-        auth = self.cfg["connection"]["auth"]
+        conn = self.cfg["connection"]
+        auth = conn["auth"]
+        active = conn.get("active", "?")
 
         # 文档示例格式: nats://user:pass@host:port
         urls_with_auth = []

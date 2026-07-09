@@ -5,6 +5,7 @@
     LLM_BACKEND=deepseek    python3 scripts/llm_shortline_pick.py
     LLM_BACKEND=gpt5-mini   python3 scripts/llm_shortline_pick.py   # 智增增代理 gpt-5.4-mini
     LLM_BACKEND=gemini3     python3 scripts/llm_shortline_pick.py   # 智增增代理 gemini-3-flash-preview
+    LLM_BACKEND=dmx-gemini  python3 scripts/llm_shortline_pick.py   # DMXAPI 聚合器 gemini-3-flash-preview (本项目实配 key)
     LLM_BACKEND=zhizengzeng LLM_MODEL=gpt-5.4-mini python3 ...      # 手动指定模型
 
 输出:
@@ -29,7 +30,7 @@ import pandas as pd
 
 env = Path(__file__).resolve().parent.parent / ".env"
 if env.exists():
-    for line in env.read_text().splitlines():
+    for line in env.read_text(encoding="utf-8").splitlines():
         if "=" in line and not line.strip().startswith("#"):
             k, v = line.split("=", 1)
             os.environ.setdefault(k.strip(), v.strip())
@@ -39,7 +40,6 @@ from llm_layer import xml_parser as xp
 from llm_layer.prompts_shortline import SHORTLINE_PICK_PROMPT
 
 ROOT = Path(__file__).resolve().parent.parent
-LARK_BIN = "/opt/homebrew/bin/lark-cli"
 CACHE = ROOT / "cache"
 PAPER = ROOT / "output" / "paper_trade"
 
@@ -54,6 +54,10 @@ BACKEND_MODELS: dict[str, tuple[str, str]] = {
     "zhizengzeng": ("zhizengzeng", "gpt-5.4-mini"),
     "gpt5-mini":   ("zhizengzeng", "gpt-5.4-mini"),
     "gemini3":     ("zhizengzeng", "gemini-3-flash-preview"),
+    # DMXAPI 聚合器 (DMXAPI_API_KEY). 本项目实际配了这个 key, 默认走 Gemini flash.
+    "dmx-gemini":  ("dmxapi",      "gemini-3-flash-preview"),
+    "dmx-gemini-pro": ("dmxapi",   "gemini-2.5-pro"),
+    "dmx-gpt":     ("dmxapi",      "gpt-4o-mini"),
     "mock":        ("mock",        "mock"),
 }
 
@@ -238,21 +242,9 @@ def build_report(decisions: list[dict], sent: dict, backend_name: str) -> str:
     return "\n".join(lines)
 
 
-def send_lark(md: str) -> bool:
-    user_id = os.environ.get("LARK_USER_OPEN_ID",
-                              "ou_5be0f87dc7cec796b7ea97d0a9b5302f")
-    cmd = [str(LARK_BIN), "im", "+messages-send",
-           "--as", "user", "--user-id", user_id, "--markdown", md]
-    try:
-        env = {**os.environ, "PATH": f"/opt/homebrew/bin:{os.environ.get('PATH', '/usr/local/bin:/usr/bin:/bin')}"}
-        rc = subprocess.run(cmd, capture_output=True, text=True, timeout=30, env=env)
-        if rc.returncode == 0:
-            print("✓ 飞书已送达")
-            return True
-        print(f"❌ 飞书失败: {rc.stderr[:200]}")
-    except Exception as e:
-        print(f"❌ 飞书异常: {e}")
-    return False
+def send_lark(md, user_id=None, dry_run=False):  # 微信推送(原飞书 lark-cli 已下线)
+    from notifier.wechat import send
+    return send(md, dry_run=dry_run)
 
 
 def main():

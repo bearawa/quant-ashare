@@ -8,14 +8,26 @@
 
 ## 📚 已实现模块对应表
 
-| 暗门 | 模块 | 核心文件 |
-|---|---|---|
-| #1 标签工程 | `label_engineering/` | `horizons.py`, `masks.py` |
-| #2 市场微结构 | `market_microstructure/` | `impact.py`, `order_flow.py`, `spread_factors.py` |
-| #3 因子衰减监控 | `alpha_decay/` | `monitor.py`, `crowding.py` |
-| #4 事件屏蔽 | `corporate_actions/` | `event_mask.py`, `event_factors.py` |
-| #5 Barra 中性化 | `barra_neutralize/` | `style_factors.py`, `neutralize.py` |
-| #6 组合优化 | `portfolio_opt/` | `risk_parity.py`, `vol_targeting.py`, `mvo.py` |
+| 暗门 | 模块 | 核心文件 | 状态 |
+|---|---|---|:---:|
+| #1 标签工程 | `label_engineering/` | `horizons.py`, `masks.py` | ✅ |
+| #2 涨跌停/停牌屏蔽 | `label_engineering/`, `corporate_actions/` | `masks.py`, `event_mask.py` | ✅ |
+| #3 Level2 微结构 | `market_microstructure/`, `level2/` | `impact.py`, `order_flow.py`, `spread_factors.py`, `parser.py` | 🟡 离线可跑 |
+| #4 冲击成本建模 | `market_microstructure/`, `execution/` | `impact.py`, `impact_router.py` | ✅ 实盘路由已接 |
+| #5 Barra 中性化 | `barra_neutralize/` | `style_factors.py`, `neutralize.py`, `preprocess.py` | ✅ |
+| #6 因子衰减监控 | `alpha_decay/` | `monitor.py`, `crowding.py` | ✅ |
+| #7 组合优化 | `portfolio_opt/` | `risk_parity.py`, `vol_targeting.py`, `mvo.py` | 🟡 风险平价实盘用 |
+| #8 事件屏蔽 | `corporate_actions/` | `event_mask.py`, `event_factors.py` | ✅ |
+| #9 数据清洗 | `data_hygiene/` | `survivorship.py`, `lookahead.py`, `adjustment.py`, `gaps.py`, `audit.py` | ✅ |
+| #10 主题投资识别 | `thematic_investing/` | `emerging_themes.py` | 🟡 |
+| #11 Regime 自适应 | `market_regime/`, `factors/` | `detector.py`, `indicators.py`, `alpha_regime.py` | ✅ |
+| #13 时段避让 | `execution/` | `time_windows.py` | ✅ |
+| #13 资金流因子 | `data_adapter/`, `factors/` | `fundflow.py`, `insider.py`, `seat_network.py`, `alpha_limit.py` | ✅ |
+| #14 涨停连板因子 | `factors/` | `alpha_limit.py` (16 因子) | ✅ |
+| #15 龙虎榜游资 | `factors/`, `data_adapter/` | `seat_network.py` (13 因子), `lhb.py` | ✅ |
+
+> 注: 下文第 ⑬ 条(时段避让)、第 ⑭ 条(数据清洗)、涨停连板/龙虎榜 早期标注为"未来扩展/建议新建",
+> **现均已实装** — `execution/time_windows.py`、`data_hygiene/`、`factors/alpha_limit.py`、`factors/seat_network.py`.
 
 ---
 
@@ -214,7 +226,8 @@ posterior_μ = f(market_equilibrium_prior, your_views, your_confidence)
 - 最优交易时段: **10:00-11:30 + 13:30-14:30**
 - 高频机构 (jump/renaissance) 都避开极端时段
 
-**建议**: 加入 `execution/time_windows.py` (未来扩展)
+**实现**: `execution/time_windows.py` — `OptimalTradingWindow.classify()` 把日内时段分为
+OPTIMAL/ACCEPTABLE/AVOID/FORBIDDEN, 附冲击成本乘数 (1.0/1.3/2.0/99.0), 已接入 `ExecutionEngine` 与回测撮合.
 
 ---
 
@@ -231,7 +244,9 @@ posterior_μ = f(market_equilibrium_prior, your_views, your_confidence)
 9. **Level2 NATS 协议**: 开盘延迟 10-20s, 别用头 5 分钟数据
 10. **数据源时钟**: akshare / tushare 服务器时间 vs 交易所时间对齐
 
-**建议**: 新建 `data_hygiene/` 模块, 逐条扫描
+**实现**: `data_hygiene/` 模块已落地 — `survivorship.py` (幸存/退市检查)、`lookahead.py` (前视扫描 + shuffle-label 泄露测试)、
+`adjustment.py` (复权因子校验 + 小幅分红缺口 + 累计漂移)、`gaps.py` (停牌反 ffill)、`timezone_sync.py` (时钟漂移),
+统一由 `audit.py::DataHealthChecker.audit_full()` 汇总成 `AuditReport` (critical 阻断 CI).
 
 ---
 

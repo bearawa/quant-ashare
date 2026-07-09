@@ -30,7 +30,7 @@ sys.path.insert(0, str(ROOT))
 # 加载 .env (cron_daily.py 模式)
 _env = ROOT / ".env"
 if _env.exists():
-    for line in _env.read_text().splitlines():
+    for line in _env.read_text(encoding="utf-8").splitlines():
         line = line.strip()
         if not line or line.startswith("#") or "=" not in line:
             continue

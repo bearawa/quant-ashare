@@ -7,7 +7,7 @@ description: Radar 事件深度复盘 - 从本地 memory.db 拉指定时间窗/�
 
 ## 适用场景
 
-自动 daemon (`scripts/radar_worker.py`) 已经在后台为每条 radar_event 写入 `triage` + (对高价值事件的) `deep` analysis. 这个 skill 专门用于用户想**对某批或某条事件做进一步推演**的交互式工作流, 例如:
+事件由 `scripts/radar_pull.py` 定时拉东财快讯写入 `memory.db` (已去插件化, 无需 FastAPI), 自动 daemon (`scripts/radar_worker.py`) 再为每条 radar_event 写入 `triage` + (对高价值事件的) `deep` analysis. 两者可用 `python scripts/start_all.py` 一键常驻. 这个 skill 专门用于用户想**对某批或某条事件做进一步推演**的交互式工作流, 例如:
 
 - "今天下午 14:00 之后的 radar 事件帮我复盘一下"
 - "算力租赁这批消息我该怎么看"
@@ -37,7 +37,7 @@ description: Radar 事件深度复盘 - 从本地 memory.db 拉指定时间窗/�
 用 Python 读 memory.db (不要直接用 sqlite3 CLI):
 
 ```python
-import sys; sys.path.insert(0, '/Users/page/Desktop/股票/quant_ashare')
+import sys; sys.path.insert(0, r'c:\Users\Administrator\Desktop\cla\quant-ashare')
 from memory.storage import MemoryStore
 import time, json
 
