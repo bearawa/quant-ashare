@@ -15,11 +15,13 @@ import sys
 from pathlib import Path
 
 import streamlit as st
+from webapp.project_meta import default_research_window
 
 st.set_page_config(page_title="研究报告", page_icon="📊", layout="wide")
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 OUTPUT_DIR = PROJECT_ROOT / "output"
+DEFAULT_START, DEFAULT_END = default_research_window(years_back=3)
 
 st.title("📊 研究报告中心")
 st.caption(
@@ -64,11 +66,11 @@ with st.expander("▶ 运行新实验 (单次研究)", expanded=False):
         top = st.number_input("多头比例 (--top)", min_value=0.01, max_value=0.5,
                               value=0.05, step=0.01, format="%.2f")
     with col2:
-        start_date = st.text_input("开始日期 (--start)", value="20230101")
+        start_date = st.text_input("开始日期 (--start)", value=DEFAULT_START)
         reb = st.number_input("调仓周期天 (--reb)", min_value=1, max_value=120,
                               value=30, step=5)
     with col3:
-        end_date = st.text_input("结束日期 (--end)", value="20260420")
+        end_date = st.text_input("结束日期 (--end)", value=DEFAULT_END)
 
     if st.button("🚀 开始运行 (几分钟, 拉真实数据)"):
         cmd = [sys.executable,

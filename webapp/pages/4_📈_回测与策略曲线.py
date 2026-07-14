@@ -85,39 +85,31 @@ st.caption(
 st.divider()
 
 
-# ==================== 因子分解 ====================
-st.subheader("🔍 Barra 风格暴露 (示例)")
-st.caption("用 Barra CNE5 六风格因子回归策略收益, 残差才是真正 alpha.")
+# ==================== Barra 风格中性化检验 (真实, 读 rev5_barra_check.csv) ====================
+st.subheader("🔍 Barra 风格中性化 — 因子真 alpha 检验")
+st.caption("对每个因子用 Barra CNE5 六风格做横截面中性化, 看剥掉风格后残差 IC 是否还显著 —— 残差显著才是真 alpha (scripts/rev5_barra_check.py 产出)。")
 
-style_cols = ["Size", "Beta", "Momentum", "ResidualVol", "Liquidity", "NonLinSize"]
-import numpy as np
-
-np.random.seed(42)
-exposure = pd.DataFrame({
-    "风格因子": style_cols,
-    "暴露": np.random.uniform(-0.3, 0.4, 6).round(3),
-    "贡献 (年化)": np.random.uniform(-0.02, 0.03, 6).round(4),
-})
-exposure["解读"] = [
-    "Size 负暴露 = 偏小盘",
-    "Beta 略正 = 跟随大盘",
-    "Momentum 正 = 偏动量",
-    "残差波动 中性",
-    "流动性 略偏好高流动",
-    "非线性规模 略负",
-]
-
-st.dataframe(
-    exposure, hide_index=True, use_container_width=True,
-    column_config={
-        "暴露": st.column_config.NumberColumn(format="%.3f"),
-        "贡献 (年化)": st.column_config.NumberColumn(format="%.2%"),
-    },
-)
-
-alpha_residual = stats['annual_return'] - exposure["贡献 (年化)"].sum()
-st.info(f"📊 **真实 Alpha (扣除风格暴露后残差)**: {alpha_residual:+.2%} / 年")
-st.caption("如果真 alpha < 5%, 说明策略收益主要来自风格 beta, 并非独特选股能力.")
+from pathlib import Path as _Path
+_barra_csv = _Path(__file__).resolve().parent.parent.parent / "output" / "rev5_barra_check.csv"
+if _barra_csv.exists():
+    bdf = pd.read_csv(_barra_csv).rename(columns={
+        "factor": "因子", "ic_raw": "原始IC", "t_raw": "原始t",
+        "ic_resid": "残差IC(剥风格后)", "t_resid": "残差t",
+        "style_expl_pct": "风格解释%", "verdict": "结论",
+    })
+    st.dataframe(
+        bdf, hide_index=True, use_container_width=True,
+        column_config={
+            "原始IC": st.column_config.NumberColumn(format="%.4f"),
+            "原始t": st.column_config.NumberColumn(format="%.2f"),
+            "残差IC(剥风格后)": st.column_config.NumberColumn(format="%.4f"),
+            "残差t": st.column_config.NumberColumn(format="%.2f"),
+            "风格解释%": st.column_config.NumberColumn(format="%.1f%%"),
+        },
+    )
+    st.caption("残差 |t|>2 且与原始同号 = 该因子 alpha 不是风格 beta 假象; 风格解释% = 该因子 IC 被 CNE5 风格因子解释的比例。数据: output/rev5_barra_check.csv")
+else:
+    st.info("暂无 Barra 检验结果。运行 `python scripts/rev5_barra_check.py` 生成 output/rev5_barra_check.csv 后此处显示真实中性化结果。")
 
 st.divider()
 

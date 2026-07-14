@@ -20,7 +20,7 @@ HISTORY = REPORT_DIR / "_review_history.json"
 
 st.set_page_config(page_title="明日操作台", page_icon="📅", layout="wide")
 st.title("📅 明日操作台")
-st.caption("daily_advisor 每日推荐 + daily_review 命中率闭环 · 每日 8:30 生成 / 15:30 复盘")
+st.caption("daily_advisor 每日推荐 + daily_review 命中率闭环 · 每日 14:30 生成 / 15:20 复盘")
 
 
 # ==================== 实时事件雷达 (radar_pull + radar_worker → memory.db) ====================
@@ -87,8 +87,9 @@ if agg is not None:
             cands[key] = c
     cands = sorted(cands.values(), key=lambda x: -x["conf"])[:15]
     _DIR = {"long": "🟢做多", "short": "🔴做空", "avoid": "⚠️规避"}
-    st.markdown("#### 🔥 可交易候选 (事件深挖 → 买什么)")
+    st.markdown("### 🔥 主推股票池: 可交易候选 (事件深挖 -> 买什么)")
     if cands:
+        st.success("优先看这组。它来自事件深挖后的可交易候选，应高于下方纯因子候选的参考优先级。")
         st.dataframe(pd.DataFrame([{
             "时间": time.strftime("%m-%d %H:%M", time.localtime(c["event_ts"])),
             "代码": c["code"], "名称": c["name"],
@@ -119,7 +120,7 @@ st.divider()
 
 reports = sorted(REPORT_DIR.glob("20*.json"), reverse=True)
 if not reports:
-    st.info("暂无报告。等 `daily_advisor.py` 跑一次(或明天 8:30 自动任务)后这里就有数据。")
+    st.info("暂无报告。等 `daily_advisor.py` 跑一次(或明天 14:30 自动任务)后这里就有数据。")
     st.stop()
 
 sel = st.selectbox("选择日期", [r.stem for r in reports])
@@ -141,8 +142,10 @@ _VIEW_EMOJI = {"bullish": "🟢看多", "bearish": "🔴看空", "neutral": "⚪
 _RISK_EMOJI = {"approve": "✅", "modify": "⚠️", "reject": "⛔"}
 
 title = f"🎯 推荐候选 Top {len(rep.get('recommendations', []))}"
-title += " · 🧠 辩论榜" if debate_on else " · 纯因子"
+title += " · 🧠 辩论榜" if debate_on else " · 纯因子基线榜"
 st.subheader(title)
+if not debate_on:
+    st.info("这组是纯因子粗筛基线，主要用于补充观察和 A/B 对照；若上方有事件深挖候选，优先看上方。")
 rows = []
 for r in rep.get("recommendations", []):
     p = r.get("plan", {})
@@ -204,6 +207,10 @@ if HISTORY.exists():
         if has_ab:
             hdf["因子命中率"] = (hdf["hit_factor"] * 100).round(1)
         roll = hdf["hit"].tail(10).mean()
+        latest_hist_date = str(hdf["date"].iloc[-1])
+        latest_report_date = str(rep.get("date", ""))
+        if latest_report_date and latest_hist_date < latest_report_date:
+            st.warning(f"闭环历史只更新到 {latest_hist_date}，最新日报是 {latest_report_date}。通常是复盘任务漏跑，或行情源失败。")
         cc1, cc2, cc3 = st.columns(3)
         cc1.metric("最近命中率", f"{hdf['hit'].iloc[-1]:.0%}")
         cc2.metric("滚动命中率(近10)", f"{roll:.0%}")
@@ -233,4 +240,4 @@ if HISTORY.exists():
     else:
         st.info("复盘历史为空,等 daily_review 积累。")
 else:
-    st.info("暂无复盘历史。daily_review 每日 15:30 跑后会在这里画命中率趋势 + 90% 红线。")
+    st.info("暂无复盘历史。daily_review 每日 15:20 跑后会在这里画命中率趋势 + 90% 红线。")

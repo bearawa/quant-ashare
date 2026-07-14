@@ -195,7 +195,7 @@ def get_backtest_report() -> dict:
     })
 
     stats = {
-        "period":           "2025-04-20 → 2026-04-20",
+        "period":           f"{dates[0]:%Y-%m-%d} → {dates[-1]:%Y-%m-%d}",
         "annual_return":    0.2603,
         "annual_vol":       0.1890,
         "sharpe":           1.38,

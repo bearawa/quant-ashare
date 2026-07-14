@@ -1,28 +1,17 @@
-"""daily_review — 每日收盘后复盘: 推荐 vs 真实, 命中率评估 + 自适应优化 + 微信.
+"""daily_review - post-close review and hit-rate tracking.
 
-流程 (下午 15:30 跑):
-    1. 读最新一份 daily_advisor 报告 (今日 8:30 生成的推荐)
-    2. 拉推荐股今日收盘, 算每只当日表现 (今收 / 推荐时收 - 1)
-    3. 命中率 / 平均收益 / 超额(vs 上证) / 大盘方向是否说对
-    4. 累计写入 _review_history.json (长期跟踪)
-    5. 算每因子当日真实 IC (截面 rank 相关), 累计 IC 序列
-    6. 自适应(严格): 只有当某因子 IC 的 |t| > 2 (95%显著, 累计≥15日) 才调它权重,
-       否则维持默认(绝不追噪声). 写 config/advisor_weights.json → daily_advisor 下次读取
-    7. 微信推送复盘报告 (如实显示真实命中率 + 各因子 IC, 不美化)
-
-⚠️ 诚实: 股票预测胜率 90% 不现实 (顶级私募 55-60%), 90% 仅作显示红线.
-   自适应严格要求 IC 的 |t|>2 才动权重 —— 5 个样本的胜率是噪声, 不能拿来调权.
-
-用法:
-    python scripts/daily_review.py            # 复盘最新报告 + 优化 + 推微信
-    python scripts/daily_review.py --dry-run  # 不推送不写权重, 只打印
+This version is intentionally resilient:
+1. It reviews the earliest report that is still missing from history.
+2. It evaluates using the first trading day's close after report date.
+3. It can be re-run later to backfill missed days instead of depending on a
+   single 15:20 task succeeding.
 """
 from __future__ import annotations
 
 import argparse
 import json
 import sys
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import numpy as np
@@ -33,219 +22,312 @@ sys.path.insert(0, str(ROOT))
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8")
 
-from scripts import backtest_klineshare as bt
+from data_adapter import em_direct
 from notifier.wechat import send as wechat_send
 
 REPORT_DIR = ROOT / "output" / "daily_report"
 HISTORY = REPORT_DIR / "_review_history.json"
 WEIGHTS_FILE = ROOT / "config" / "advisor_weights.json"
-TARGET_HIT = 0.90            # 红线 (显示用); 现实达不到, 仅作达标标记
-ROLL_N = 10                 # 滚动窗口 (近 N 次复盘)
-MIN_IC_N = 15               # 至少累计 N 天 IC 才计算 t (少于此不动权重)
-IC_T_THRESH = 2.0           # 自适应硬门槛: 因子 IC 的 |t| > 2 才调它的权重
-BASE_WEIGHTS = {"rev5": 0.15, "mom20_skip5": 0.25, "lowvol20": 0.20,
-                "maxret20": 0.20, "illiq20": 0.12, "amt_trend": 0.08}
+
+TARGET_HIT = 0.90
+ROLL_N = 10
+MIN_IC_N = 15
+IC_T_THRESH = 2.0
+BASE_WEIGHTS = {
+    "rev5": 0.15,
+    "mom20_skip5": 0.25,
+    "lowvol20": 0.20,
+    "maxret20": 0.20,
+    "illiq20": 0.12,
+    "amt_trend": 0.08,
+}
 
 
-def latest_report() -> dict | None:
-    reps = sorted(REPORT_DIR.glob("20*.json"))
-    if not reps:
-        return None
-    return json.loads(reps[-1].read_text(encoding="utf-8"))
-
-
-def fetch_today_close(ks, codes: list[str]) -> dict:
-    close = {}
-    for c in codes:
+def all_reports() -> list[dict]:
+    reports = []
+    for path in sorted(REPORT_DIR.glob("20*.json")):
         try:
-            df = ks.fetch_kline(c, count=3, adjust="forward")
-            if not df.empty:
-                close[c] = float(df.sort_values("date")["close"].iloc[-1])
+            reports.append(json.loads(path.read_text(encoding="utf-8")))
         except Exception:
-            pass
-    return close
-
-
-def evaluate(report: dict, today_close: dict) -> dict:
-    """算命中率 / 平均收益 / 各因子胜率."""
-    recs = report.get("recommendations", [])
-    rows, driver = [], {}
-    for r in recs:
-        c = r["code"]
-        if c not in today_close:
             continue
-        chg = today_close[c] / r["last_close"] - 1
+    return reports
+
+
+def load_history() -> list[dict]:
+    if not HISTORY.exists():
+        return []
+    try:
+        data = json.loads(HISTORY.read_text(encoding="utf-8"))
+        return data if isinstance(data, list) else []
+    except Exception:
+        return []
+
+
+def next_pending_report(history: list[dict]) -> dict | None:
+    """Pick the earliest report that is not yet in review history."""
+    done = {str(h.get("date")) for h in history}
+    for rep in all_reports():
+        if str(rep.get("date")) not in done:
+            return rep
+    return None
+
+
+def _eval_window(report_date: str, lookahead_days: int = 7) -> tuple[str, str]:
+    base = datetime.strptime(report_date, "%Y-%m-%d").date()
+    end = base + timedelta(days=lookahead_days)
+    return base.strftime("%Y%m%d"), end.strftime("%Y%m%d")
+
+
+def fetch_next_close(codes: list[str], report_date: str) -> tuple[dict[str, float], str | None]:
+    """Fetch the first trading-day close after report_date for each code."""
+    start, end = _eval_window(report_date)
+    df = em_direct.bulk_fetch_daily(
+        codes,
+        start=start,
+        end=end,
+        progress=False,
+        use_sina_fallback=True,
+    )
+    if df is None or df.empty:
+        return {}, None
+
+    df = df.copy()
+    df["code"] = df["code"].astype(str).str.zfill(6)
+    df["date"] = pd.to_datetime(df["date"])
+    base_dt = pd.Timestamp(report_date)
+    df = df[df["date"] > base_dt].sort_values(["code", "date"])
+    if df.empty:
+        return {}, None
+
+    first = df.groupby("code", as_index=False).first()
+    eval_date = first["date"].min().strftime("%Y-%m-%d")
+    close_map = {
+        str(row["code"]).zfill(6): float(row["close"])
+        for _, row in first.iterrows()
+        if pd.notna(row.get("close"))
+    }
+    return close_map, eval_date
+
+
+def evaluate(report: dict, close_map: dict[str, float]) -> dict:
+    recs = report.get("recommendations", [])
+    rows = []
+    driver = {}
+    for rec in recs:
+        code = str(rec["code"]).zfill(6)
+        if code not in close_map:
+            continue
+        base_close = float(rec["last_close"])
+        next_close = float(close_map[code])
+        chg = next_close / base_close - 1
         win = chg > 0
-        rows.append({"code": c, "name": r.get("name", c),
-                     "driver": r.get("top_driver", "?"), "chg": chg, "win": win})
-        d = r.get("top_driver", "?")
-        driver.setdefault(d, [0, 0])
-        driver[d][0] += int(win); driver[d][1] += 1
+        rows.append(
+            {
+                "code": code,
+                "name": rec.get("name", code),
+                "driver": rec.get("top_driver", "?"),
+                "chg": chg,
+                "win": win,
+            }
+        )
+        key = rec.get("top_driver", "?")
+        driver.setdefault(key, [0, 0])
+        driver[key][0] += int(win)
+        driver[key][1] += 1
+
     if not rows:
         return {}
-    hit = sum(x["win"] for x in rows) / len(rows)
-    avg = float(np.mean([x["chg"] for x in rows]))
-    return {"date": report["date"], "n": len(rows), "hit": hit, "avg": avg,
-            "rows": rows, "driver": driver}
+
+    hit = sum(row["win"] for row in rows) / len(rows)
+    avg = float(np.mean([row["chg"] for row in rows]))
+    return {
+        "date": report["date"],
+        "n": len(rows),
+        "hit": hit,
+        "avg": avg,
+        "rows": rows,
+        "driver": driver,
+    }
 
 
-def load_history() -> list:
-    if HISTORY.exists():
-        try:
-            return json.loads(HISTORY.read_text(encoding="utf-8"))
-        except Exception:
-            return []
-    return []
-
-
-def compute_factor_ic(report: dict, today_close: dict) -> dict:
-    """用报告存的因子截面 (ic_panel) + 今日实现收益, 算每因子当日 IC (rank 相关).
-
-    IC = spearman(该因子截面 z, 全池次日实现收益). 需截面 ≥8 只有效样本.
-    """
+def compute_factor_ic(report: dict, close_map: dict[str, float]) -> dict:
     panel = report.get("ic_panel", {})
-    ics = {}
-    for f in BASE_WEIGHTS:
+    out = {}
+    for factor in BASE_WEIGHTS:
         xs, ys = [], []
-        for code, d in panel.items():
-            z = (d.get("z") or {}).get(f)
-            base_c = d.get("c")
-            if z is None or base_c in (None, 0) or code not in today_close:
+        for code, item in panel.items():
+            code = str(code).zfill(6)
+            z = (item.get("z") or {}).get(factor)
+            base_close = item.get("c")
+            if z is None or base_close in (None, 0) or code not in close_map:
                 continue
-            xs.append(z); ys.append(today_close[code] / base_c - 1)
+            xs.append(z)
+            ys.append(close_map[code] / base_close - 1)
         if len(xs) >= 8:
             ic = pd.Series(xs).rank().corr(pd.Series(ys).rank())
-            if ic == ic:                     # 非 NaN
-                ics[f] = round(float(ic), 4)
-    return ics
+            if pd.notna(ic):
+                out[factor] = round(float(ic), 4)
+    return out
 
 
-def adapt_weights(history: list) -> tuple[dict, str, bool]:
-    """严格版自适应: 只有当某因子的 IC 的 |t| > 2 (95%显著) 才调它的权重, 否则维持默认.
+def adapt_weights(history: list[dict]) -> tuple[dict, str, bool]:
+    series = {factor: [] for factor in BASE_WEIGHTS}
+    for item in history:
+        for factor, ic in (item.get("ic") or {}).items():
+            if factor in series:
+                series[factor].append(ic)
 
-    t = mean(IC)/std(IC)*sqrt(N), 需累计 IC 序列 ≥ MIN_IC_N 天.
-    显著正 IC → 该因子真有效 → 加权; 显著负 IC → 反预测 → 砍到地板.
-    不显著 = 噪声 → 绝不动 (这是 |t|>2 硬门槛的核心).
-    """
-    series = {f: [] for f in BASE_WEIGHTS}
-    for h in history:
-        for f, ic in (h.get("ic") or {}).items():
-            if f in series:
-                series[f].append(ic)
-    new_w, notes, sig = dict(BASE_WEIGHTS), [], False
-    for f, base in BASE_WEIGHTS.items():
-        arr = np.array([x for x in series[f] if x == x], dtype=float)
+    new_weights = dict(BASE_WEIGHTS)
+    notes = []
+    changed = False
+    for factor, base in BASE_WEIGHTS.items():
+        arr = np.array([x for x in series[factor] if x == x], dtype=float)
         if len(arr) < MIN_IC_N or arr.std() < 1e-9:
-            continue                                     # 样本不足/无波动 → 不动
-        t = arr.mean() / arr.std() * np.sqrt(len(arr))
-        if abs(t) <= IC_T_THRESH:
-            continue                                     # 不显著 → 不动 (核心门槛)
-        sig = True
+            continue
+        t_value = arr.mean() / arr.std() * np.sqrt(len(arr))
+        if abs(t_value) <= IC_T_THRESH:
+            continue
+        changed = True
         if arr.mean() > 0:
-            new_w[f] = round(base * 1.4, 4)              # 显著正 IC → 加权
-            notes.append(f"{f} IC{arr.mean():+.3f} t{t:+.1f}(n{len(arr)})→加权")
+            new_weights[factor] = round(base * 1.4, 4)
+            notes.append(f"{factor} IC{arr.mean():+.3f} t{t_value:+.1f}(n{len(arr)}) -> up")
         else:
-            new_w[f] = round(base * 0.3, 4)              # 显著负 IC → 砍权
-            notes.append(f"{f} IC{arr.mean():+.3f} t{t:+.1f}(n{len(arr)})→砍权")
-    s = sum(new_w.values()) or 1.0
-    new_w = {k: round(v / s, 4) for k, v in new_w.items()}
-    note = "; ".join(notes) if notes else f"无因子达 |t|>{IC_T_THRESH:.0f}(需≥{MIN_IC_N}日显著), 维持默认权重"
-    return new_w, note, sig
+            new_weights[factor] = round(base * 0.3, 4)
+            notes.append(f"{factor} IC{arr.mean():+.3f} t{t_value:+.1f}(n{len(arr)}) -> down")
+
+    total = sum(new_weights.values()) or 1.0
+    new_weights = {k: round(v / total, 4) for k, v in new_weights.items()}
+    if notes:
+        note = "; ".join(notes)
+    else:
+        note = f"no factor passed |t|>{IC_T_THRESH:.0f} with n>={MIN_IC_N}, keep default weights"
+    return new_weights, note, changed
 
 
-def build_md(ev: dict, roll_hit: float, adapted: bool, note: str, ic: dict,
-             ev_factor: dict | None = None) -> str:
-    flag = "🟢达标" if roll_hit >= TARGET_HIT else "🔴低于红线"
+def build_md(
+    ev: dict,
+    roll_hit: float,
+    adapted: bool,
+    note: str,
+    ic: dict,
+    ev_factor: dict | None = None,
+) -> str:
+    flag = "达标" if roll_hit >= TARGET_HIT else "低于红线"
     lines = [
-        f"# 📉 每日复盘 {datetime.now():%Y-%m-%d}",
+        f"# 每日复盘 {datetime.now():%Y-%m-%d}",
         "",
-        f"**评估 {ev['date']} 推荐 {ev['n']} 只**",
-        f"- 当日命中率: **{ev['hit']:.0%}**  |  平均收益: **{ev['avg']:+.2%}**",
-        f"- 滚动命中率(近{ROLL_N}): **{roll_hit:.0%}**  vs 红线 {TARGET_HIT:.0%} → {flag}",
+        f"评估报告日: **{ev['date']}**",
+        f"闭环观察日: **{ev.get('eval_date', '未知')}**",
+        f"- 命中率: **{ev['hit']:.0%}**",
+        f"- 平均收益: **{ev['avg']:+.2%}**",
+        f"- 滚动命中率(近{ROLL_N}): **{roll_hit:.0%}** vs 红线 {TARGET_HIT:.0%} -> {flag}",
     ]
-    if ev_factor:                                # A/B: 辩论榜 vs 纯因子榜
-        dh = ev["hit"] - ev_factor["hit"]
-        da = ev["avg"] - ev_factor["avg"]
+    if ev_factor:
         lines.append(
-            f"- 🧠 A/B 辩论 vs 纯因子: 命中 **{ev['hit']:.0%}** vs {ev_factor['hit']:.0%} "
-            f"({dh:+.0%})  |  收益 {ev['avg']:+.2%} vs {ev_factor['avg']:+.2%} ({da:+.2%})"
+            f"- A/B 辩论 vs 纯因子: **{ev['hit']:.0%}** vs **{ev_factor['hit']:.0%}**"
+            f" | 收益 {ev['avg']:+.2%} vs {ev_factor['avg']:+.2%}"
         )
-    lines += ["", "**个股表现**:"]
-    for x in sorted(ev["rows"], key=lambda r: -r["chg"]):
-        lines.append(f"  {'✅' if x['win'] else '❌'} {x['name']}({x['code']}) "
-                     f"{x['chg']:+.2%} [{x['driver']}]")
+    lines += ["", "个股表现:"]
+    for row in sorted(ev["rows"], key=lambda item: -item["chg"]):
+        mark = "OK" if row["win"] else "NO"
+        lines.append(
+            f"- {mark} {row['name']}({row['code']}) {row['chg']:+.2%} [{row['driver']}]"
+        )
     if ic:
-        lines += ["", "**当日各因子 IC**: " + "  ".join(f"{f} {v:+.2f}" for f, v in ic.items())]
-    lines += ["", f"**自适应(IC |t|>2 才调权)**: {'✅ ' + note if adapted else note}",
-              "", "⚠️ 命中率真实未美化; 自适应严格要求因子 IC 的 |t|>2 才动权重, 否则维持默认(不追噪声)。"]
+        lines += ["", "当日因子 IC: " + "  ".join(f"{k} {v:+.2f}" for k, v in ic.items())]
+    lines += [
+        "",
+        f"自适应调权: {'已调整 - ' + note if adapted else note}",
+        "",
+        "说明: 命中率是真实统计，权重只在 IC 显著时调整，不追噪声。",
+    ]
     return "\n".join(lines)
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--dry-run", action="store_true")
-    args = ap.parse_args()
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--dry-run", action="store_true")
+    args = parser.parse_args()
 
-    print("=" * 56); print(f"  每日复盘 daily_review {datetime.now():%Y-%m-%d %H:%M}"); print("=" * 56)
-    rep = latest_report()
+    print("=" * 56)
+    print(f"  daily_review {datetime.now():%Y-%m-%d %H:%M}")
+    print("=" * 56)
+
+    history = load_history()
+    rep = next_pending_report(history)
     if not rep:
-        print("  无历史报告, 跳过 (需先跑 daily_advisor)"); return 0
+        print("  no pending report, skip")
+        return 0
 
-    ks = bt._load_klineshare()
-    if not ks.health():
-        print("✗ klineshare 不可用"); return 1
-
-    # 拉全池今日收盘 (IC 需要全截面, 不只 Top-N); 无 ic_panel 的旧报告退回只评推荐
     panel_codes = list((rep.get("ic_panel") or {}).keys())
     codes = panel_codes or [r["code"] for r in rep.get("recommendations", [])]
-    # A/B: 确保纯因子基线榜的票也在拉取集里 (ic_panel 通常已覆盖, 此为兜底)
-    recs_factor = rep.get("recommendations_factor")
+    recs_factor = rep.get("recommendations_factor") or []
     if recs_factor:
-        cset = set(codes)
-        codes = list(codes) + [r["code"] for r in recs_factor if r["code"] not in cset]
-    print(f"  评估 {rep['date']}: 拉 {len(codes)} 只今日收盘(含全池, 供 IC)...")
-    today_close = fetch_today_close(ks, codes)
-    ev = evaluate(rep, today_close)
-    if not ev:
-        print("  无法评估(推荐股今日无数据)"); return 0
-    ic = compute_factor_ic(rep, today_close)     # 每因子当日真实 IC (rank 相关)
+        seen = set(codes)
+        codes = list(codes) + [r["code"] for r in recs_factor if r["code"] not in seen]
 
-    # A/B 对照: 若开了辩论层, 对纯因子基线榜单独评一次 (evaluate 复用, 换 recommendations 键)
+    print(f"  evaluate report {rep['date']} with {len(codes)} codes...")
+    close_map, eval_date = fetch_next_close(codes, rep["date"])
+    if not close_map:
+        print("  next trading-day close not available yet, or data source failed")
+        return 0
+
+    ev = evaluate(rep, close_map)
+    if not ev:
+        print("  report cannot be evaluated with current data")
+        return 0
+    ev["eval_date"] = eval_date
+    ic = compute_factor_ic(rep, close_map)
+
     ev_factor = None
     if recs_factor and rep.get("debate_enabled"):
-        ev_factor = evaluate({**rep, "recommendations": recs_factor}, today_close)
+        ev_factor = evaluate({**rep, "recommendations": recs_factor}, close_map)
 
-    # 累计历史 (去重同日, 存 IC)
-    history = [h for h in load_history() if h.get("date") != ev["date"]]
-    row = {"date": ev["date"], "n": ev["n"], "hit": ev["hit"],
-           "avg": ev["avg"], "driver": ev["driver"], "ic": ic}
-    if ev_factor:                                # A/B: 纯因子基线命中率并列存
+    history = [item for item in history if item.get("date") != ev["date"]]
+    row = {
+        "date": ev["date"],
+        "eval_date": eval_date,
+        "n": ev["n"],
+        "hit": ev["hit"],
+        "avg": ev["avg"],
+        "driver": ev["driver"],
+        "ic": ic,
+    }
+    if ev_factor:
         row["hit_factor"] = ev_factor["hit"]
         row["avg_factor"] = ev_factor["avg"]
         row["n_factor"] = ev_factor["n"]
     history.append(row)
-    roll = history[-ROLL_N:]
-    roll_hit = float(np.mean([h["hit"] for h in roll]))
+    history = sorted(history, key=lambda item: str(item.get("date", "")))
 
-    # 自适应: 只由 IC 显著性 (|t|>2) 驱动, 与命中率红线解耦
-    new_w, note, adapted = adapt_weights(history)
+    roll = history[-ROLL_N:]
+    roll_hit = float(np.mean([item["hit"] for item in roll])) if roll else 0.0
+    new_weights, note, adapted = adapt_weights(history)
 
     md = build_md(ev, roll_hit, adapted, note, ic, ev_factor)
     print("\n" + md)
 
-    if not args.dry_run:
-        HISTORY.write_text(json.dumps(history, ensure_ascii=False, indent=2), encoding="utf-8")
-        if adapted:
-            WEIGHTS_FILE.parent.mkdir(parents=True, exist_ok=True)
-            WEIGHTS_FILE.write_text(json.dumps(new_w, ensure_ascii=False, indent=2), encoding="utf-8")
-            print(f"  → 有因子 |t|>2 显著, 已写优化权重 {WEIGHTS_FILE.name}")
-        elif WEIGHTS_FILE.exists():
-            WEIGHTS_FILE.unlink()                # 无显著因子 → 回退默认权重
-            print(f"  → 无显著因子, 回退默认权重 (删 {WEIGHTS_FILE.name})")
-        ok = wechat_send(md, title=f"每日复盘 {ev['date']} 命中{ev['hit']:.0%}")
-        print(f"  {'✓ 微信已推' if ok else '✗ 推送失败'}")
-    else:
-        print("  (dry-run, 未写权重/未推送)")
+    if args.dry_run:
+        print("  dry-run, skip write/send")
+        return 0
+
+    HISTORY.write_text(
+        json.dumps(history, ensure_ascii=False, indent=2),
+        encoding="utf-8",
+    )
+    if adapted:
+        WEIGHTS_FILE.parent.mkdir(parents=True, exist_ok=True)
+        WEIGHTS_FILE.write_text(
+            json.dumps(new_weights, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+        print(f"  wrote optimized weights -> {WEIGHTS_FILE.name}")
+    elif WEIGHTS_FILE.exists():
+        WEIGHTS_FILE.unlink()
+        print(f"  removed {WEIGHTS_FILE.name}, fallback to default weights")
+
+    ok = wechat_send(md, title=f"每日复盘 {ev['date']} 命中{ev['hit']:.0%}")
+    print("  wechat pushed" if ok else "  wechat push failed")
     return 0
 
 

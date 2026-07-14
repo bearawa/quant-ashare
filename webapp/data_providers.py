@@ -75,6 +75,13 @@ def get_stock_info(code: str):
                          lambda: _mock.get_stock_info(code))
 
 
+def get_stock_events(code: str, name: str = ""):
+    """该股近 72h 真实 radar 事件文本; 无 radar 数据时回退提示串."""
+    return _real_or_mock(
+        "get_stock_events", lambda: _real.stock_events(code, name),
+        lambda: f"近 72h 无 {code} 相关 radar 事件 (radar 未启动或无该股事件)")
+
+
 def get_backtest_report():
     return _real_or_mock("get_backtest_report", _real.backtest_report,
                          _mock.get_backtest_report)

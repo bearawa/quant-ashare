@@ -17,6 +17,7 @@ if str(_PARENT) not in sys.path:
 import streamlit as st
 
 from webapp import data_providers as dp
+from webapp.project_meta import get_project_stats, report_status_line
 
 
 st.set_page_config(
@@ -130,10 +131,116 @@ def render_home():
         """)
 
 
+def render_sidebar_v2():
+    with st.sidebar:
+        st.title("📊 Quant A股")
+        st.caption("qlib + akshare + LLM 多智能体")
+
+        st.divider()
+
+        mode = "Mock 演示" if dp.is_mock() else "Real 实盘数据"
+        color = "🟡" if dp.is_mock() else "🟢"
+        st.markdown(f"**数据模式:** {color} {mode}")
+        st.caption(report_status_line())
+
+        if dp.is_mock():
+            st.caption(
+                "当前使用占位数据。要接真实数据，可设置环境变量：\n"
+                "`$env:QUANT_WEB_MODE=\"real\"`（PowerShell）\n"
+                "`export QUANT_WEB_MODE=real`（bash/zsh）"
+            )
+
+        st.divider()
+
+        st.markdown("### 📖 页面导航")
+        st.markdown(
+            "- 📡 **今日信号仪表盘** - 大盘状态、主题热度、当日信号池\n"
+            "- 🔍 **个股详情** - K 线、因子画像、主题归属\n"
+            "- 🧠 **Agent 辩论记录** - 多智能体决策链路\n"
+            "- 📈 **回测与策略** - 净值曲线、IC、风格分解\n"
+            "- 📊 **研究报告** - 历史实验与 HTML 报告\n"
+            "- 📅 **明日操作台** - 明日计划与命中率闭环"
+        )
+
+        st.divider()
+
+        st.markdown("### 🔗 项目链接")
+        st.markdown(
+            "- [GitHub](https://github.com/wangpage/quant-ashare)\n"
+            "- [15 圈内 tricks](../ADVANCED_TRICKS.md)\n"
+            "- [Level2 接入](../LEVEL2_LIVE_TEST_PLAN.md)"
+        )
+
+
+def render_home_v2():
+    stats = get_project_stats()
+
+    st.title("📈 A 股量化交易系统")
+    st.caption("基于 qlib + akshare + LLM 多智能体的量化研究、交易辅助与复盘平台")
+    st.caption(report_status_line())
+
+    col1, col2, col3, col4 = st.columns(4)
+    with col1:
+        st.metric("Web 页面", stats["pages"])
+    with col2:
+        st.metric("Python 模块", stats["modules"])
+    with col3:
+        st.metric("测试函数", stats["test_functions"])
+    with col4:
+        st.metric("核心包目录", stats["packages"])
+
+    st.divider()
+
+    st.markdown("## 🎯 快速入口")
+
+    c1, c2, c3, c4 = st.columns(4)
+    with c1:
+        st.info("📡 **今日信号仪表盘**\n\n查看最新市场状态、主题热度和当日候选信号")
+    with c2:
+        st.info("🔍 **个股详情**\n\n按最新信号池或自定义代码查看 K 线、因子与主题")
+    with c3:
+        st.info("🧠 **Agent 辩论记录**\n\n查看多智能体辩论、交易员执行与风控裁决")
+    with c4:
+        st.info("📈 **回测与策略**\n\n追踪净值、IC 衰减、回撤与风格暴露")
+
+    st.markdown("👈 使用左侧导航进入各功能模块")
+
+    st.divider()
+
+    st.markdown("## 🏗️ 架构速览")
+
+    st.code("""
+┌─────────────────────────────────────────────────────────┐
+│  LLM 决策层: Hermes XML + Bull vs Bear 多轮辩论         │
+│  [基本面] [技术] [情绪] → [辩论] → [交易] → [风控]      │
+├─────────────────────────────────────────────────────────┤
+│  研究核心: qlib + 因子工程 + 主题/事件 + 回测验证       │
+├─────────────────────────────────────────────────────────┤
+│  扩展能力: 数据清洗 / 中性化 / 执行模拟 / 记忆复盘      │
+├─────────────────────────────────────────────────────────┤
+│  数据入口: klineshare + 东财/新浪直连 + Level2          │
+├─────────────────────────────────────────────────────────┤
+│  风控约束: 涨跌停 / T+1 / 仓位 / 回撤熔断 / Regime       │
+└─────────────────────────────────────────────────────────┘
+    """, language="text")
+
+    st.divider()
+
+    with st.expander("⚠️ 免责声明 (请务必阅读)"):
+        st.warning("""
+        - 本项目仅供**学习与研究**使用, 不构成投资建议
+        - 量化投资存在**实质性风险**
+        - 页面里的信号与回测结果都需要结合真实成交约束复核
+        - 实盘前必须: 6 个月样本外回测 + 3 个月模拟盘 + 从小资金起步
+
+        **真正决定长期结果的不是单次信号, 而是纪律、风控与持续复盘**
+        """)
+
+
 # ==================== 入口 ====================
 def main():
-    render_sidebar()
-    render_home()
+    render_sidebar_v2()
+    render_home_v2()
 
 
 if __name__ == "__main__":

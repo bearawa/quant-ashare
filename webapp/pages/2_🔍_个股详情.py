@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import sys
+from datetime import date, timedelta
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
@@ -17,16 +18,28 @@ st.set_page_config(page_title="个股详情", page_icon="🔍", layout="wide")
 st.title("🔍 个股详情")
 
 # ==================== 股票选择 ====================
-STOCK_POOL = [
+DEFAULT_STOCK_POOL = [
     "300750", "600519", "002156", "600584", "688256",
     "600760", "002155", "600549", "601100", "603728", "603011",
 ]
+
+
+def _stock_pool() -> list[str]:
+    try:
+        signals = dp.get_today_signals(top_k=30)
+        live_codes = signals["代码"].astype(str).str.zfill(6).tolist()
+    except Exception:
+        live_codes = []
+    return list(dict.fromkeys(live_codes + DEFAULT_STOCK_POOL))
+
+
+STOCK_POOL = _stock_pool()
 
 col1, col2 = st.columns([1, 2])
 with col1:
     code = st.selectbox(
         "选择股票代码", options=STOCK_POOL, index=0,
-        help="演示模式只支持预置股票池",
+        help="优先展示最新信号池股票，也可手动输入 6 位代码",
     )
     custom = st.text_input("或输入 6 位代码", value="")
     if custom and len(custom) == 6 and custom.isdigit():
@@ -45,8 +58,9 @@ st.divider()
 
 
 # ==================== K 线图 ====================
-st.subheader("📈 K 线 (近 120 日)")
+st.subheader("📈 K 线")
 days = st.select_slider("时间范围", options=[30, 60, 120, 250], value=120)
+st.caption(f"当前视图: 近 {days} 个交易日")
 kline = dp.get_stock_kline(code, days=days)
 
 st.plotly_chart(
@@ -104,18 +118,15 @@ st.subheader("🎯 主题标签与关联事件")
 
 if themes:
     for t in themes:
-        st.markdown(f"- **{t}** (综合热度待接入实时评分)")
+        st.markdown(f"- **{t}**")            # klineshare 真实概念标签
 else:
-    st.info("该股票不属于当前 8 大主线.")
+    st.info("当前主题库未命中该股票，可能属于独立行业或概念映射尚未补全。")
 
-with st.expander("🧠 历史交易记忆 (从 Memory Curator 查询)"):
-    st.info("接入 memory.MemoryStore 后, 此处显示该股票的交易反思记录")
-    st.code("""
-    示例:
-    2026-03-15 [bull_trending, 持有 4 日, +6.2%]
-    反思: [连板 3 天后次日低开 3%+] -> [不追入, 等放量确认]
-    质量分: 8/10
-    """, language="text")
+with st.expander("📡 相关事件雷达 (近 72h, 真实)"):
+    # 真实 per-股 radar 事件 (memory.db); 无则提示. 替代原 supply_chain_intel 占位桩
+    st.markdown(dp.get_stock_events(code, info.get("name", "")))
+    st.caption("来源: radar_pull 定时抓东财快讯 → radar_worker 分诊/深挖 → memory.db. 无事件多因 radar daemon 未启动 (start_all.py).")
 
-with st.expander("🌐 相关巨头事件 (海外联动)"):
-    st.info("接入 expert_signals.supply_chain_intel 后, 显示该股票关联的 NVIDIA / TSMC / Tesla 等事件")
+with st.expander("🧠 历史交易记忆"):
+    st.caption("交易反思由 Memory Curator 在 paper_trade / 实盘成交后写入 cache/memory.db。"
+               "当前 memory.db 仅有 radar 事件、无交易反思记录 (paper_trade 尚未在本机产生成交)。")

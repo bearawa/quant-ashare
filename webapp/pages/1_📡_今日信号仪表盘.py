@@ -11,6 +11,7 @@ import streamlit as st
 
 from webapp import data_providers as dp
 from webapp.components import charts
+from webapp.project_meta import report_status_line
 
 
 st.set_page_config(page_title="今日信号仪表盘", page_icon="📡", layout="wide")
@@ -19,6 +20,7 @@ st.set_page_config(page_title="今日信号仪表盘", page_icon="📡", layout=
 # ==================== 顶部: 日期 + 大盘 Regime ====================
 st.title("📡 今日信号仪表盘")
 st.caption(f"更新时间: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
+st.caption(report_status_line())
 
 regime = dp.get_market_regime()
 

@@ -12,7 +12,7 @@
 from __future__ import annotations
 
 import json
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 
 import numpy as np
@@ -59,6 +59,12 @@ def _pos_pct(score01: float, action: str) -> float:
     if score01 >= 0.55:
         return 6.0
     return 4.0
+
+
+def _daily_window(days: int) -> tuple[str, str]:
+    end = date.today()
+    start = end - timedelta(days=days)
+    return start.strftime("%Y%m%d"), end.strftime("%Y%m%d")
 
 
 # ==================== 市场状态 ====================
@@ -176,7 +182,8 @@ def portfolio_allocation(base_capital: float = 1_000_000, cash_ratio: float = 0.
 # ==================== 个股 ====================
 def stock_kline(code: str, days: int = 120) -> pd.DataFrame:
     from data_adapter import em_direct
-    df = em_direct.fetch_daily(code, start="20250101", end="20261231")
+    start, end = _daily_window(max(540, days * 5))
+    df = em_direct.fetch_daily(code, start=start, end=end)
     if df is None or df.empty:
         df = _ks().fetch_daily(code)
     if df is None or df.empty:
@@ -194,6 +201,12 @@ def stock_factors(code: str) -> pd.DataFrame:
     rows = [{"因子": _FACTOR_DESC.get(f, f), "数值": round(float(v), 3),
              "说明": f} for f, v in z.items()]
     return pd.DataFrame(rows, columns=["因子", "数值", "说明"])
+
+
+def stock_events(code: str, name: str = "") -> str:
+    """该股近 72h 相关 radar 事件 (真实, 来自 memory.db). 替代页2 的 supply_chain_intel 占位桩."""
+    from llm_layer.radar_events_helper import build_radar_summary_for_code
+    return build_radar_summary_for_code(code, name, since_hours=72)
 
 
 def stock_themes(code: str) -> list[str]:
