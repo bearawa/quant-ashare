@@ -9,6 +9,7 @@ import importlib.util
 import json
 import sys
 import time
+from collections import defaultdict
 from pathlib import Path
 
 import pandas as pd
@@ -21,6 +22,126 @@ HISTORY = REPORT_DIR / "_review_history.json"
 st.set_page_config(page_title="明日操作台", page_icon="📅", layout="wide")
 st.title("📅 明日操作台")
 st.caption("daily_advisor 每日推荐 + daily_review 命中率闭环 · 每日 14:30 生成 / 15:20 复盘")
+
+
+def _latest_report_or_none() -> dict | None:
+    reports = sorted(REPORT_DIR.glob("20*.json"), reverse=True)
+    if not reports:
+        return None
+    try:
+        return json.loads(reports[0].read_text(encoding="utf-8"))
+    except Exception:
+        return None
+
+
+@st.cache_data(ttl=600, show_spinner=False)
+def _load_fundflow_snapshot(code: str) -> dict | None:
+    """拉单只股最近一日资金流快照. 失败返回 None, 页面降级显示说明."""
+    try:
+        spec = importlib.util.spec_from_file_location(
+            "fundflow", ROOT / "data_adapter" / "fundflow.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        df = mod.fetch_fund_flow_one(str(code).zfill(6), retries=1)
+    except Exception:
+        return None
+    if df is None or df.empty:
+        return None
+    row = df.sort_values("date").iloc[-1]
+    return {
+        "date": pd.to_datetime(row["date"]).strftime("%m-%d"),
+        "main_net_pct": float(row.get("main_net_pct") or 0),
+        "sup_large_net_pct": float(row.get("sup_large_net_pct") or 0),
+        "large_net_pct": float(row.get("large_net_pct") or 0),
+        "medium_net_pct": float(row.get("medium_net_pct") or 0),
+        "small_net_pct": float(row.get("small_net_pct") or 0),
+    }
+
+
+def _flow_note(snapshot: dict | None) -> str:
+    if not snapshot:
+        return "资金流接口暂不可用;先盯成交额放量、盘口承接和分时回落后的买盘。"
+    sup = snapshot["sup_large_net_pct"]
+    large = snapshot["large_net_pct"]
+    small = snapshot["small_net_pct"]
+    main = snapshot["main_net_pct"]
+    if sup > 0 and small < 0:
+        verdict = "特大单流入且小单流出, 偏机构吸筹"
+    elif sup < 0 and small > 0:
+        verdict = "特大单流出但小单追入, 偏散户接盘"
+    elif main > 0:
+        verdict = "主力净流入为正, 但仍要看持续性"
+    else:
+        verdict = "主力未明显表态, 先观察别追"
+    return (
+        f"{snapshot['date']} 主力{main:+.1f}% / 特大单{sup:+.1f}% / "
+        f"大单{large:+.1f}% / 小单{small:+.1f}% · {verdict}"
+    )
+
+
+def _build_sector_watch_rows(rep: dict | None, agg: dict | None, feed: list[dict]) -> list[dict]:
+    if not rep:
+        return []
+    recs = rep.get("recommendations", []) or []
+    if not recs:
+        return []
+
+    radar_titles: dict[str, list[str]] = defaultdict(list)
+    for c in (agg or {}).get("candidates", []):
+        code = str(c.get("code") or "").zfill(6)
+        title = (c.get("event_title") or c.get("thesis") or "").strip()
+        if code and title and title not in radar_titles[code]:
+            radar_titles[code].append(title)
+    for item in feed:
+        code = str(item.get("code") or "").zfill(6)
+        title = (item.get("title") or "").strip()
+        if code and title and title not in radar_titles[code]:
+            radar_titles[code].append(title)
+
+    by_industry: dict[str, list[dict]] = defaultdict(list)
+    for r in recs:
+        by_industry[r.get("industry") or "其他"].append(r)
+
+    rows = []
+    ranked_groups = sorted(
+        by_industry.items(),
+        key=lambda kv: (
+            -max(float(x.get("sector_ct", 0) or 0) for x in kv[1]),
+            -sum(float(x.get("score_z", 0) or 0) for x in kv[1]) / max(len(kv[1]), 1),
+            -len(kv[1]),
+        ),
+    )[:4]
+
+    for industry, items in ranked_groups:
+        items = sorted(items, key=lambda x: -float(x.get("score_z", 0) or 0))
+        lead = items[0]
+        codes = [str(x["code"]).zfill(6) for x in items]
+        event_hits = []
+        for code in codes:
+            for title in radar_titles.get(code, []):
+                if title not in event_hits:
+                    event_hits.append(title)
+
+        basic = []
+        if lead.get("roe") is not None:
+            basic.append(f"ROE {float(lead['roe']):.1f}%")
+        if lead.get("pe") is not None:
+            basic.append(f"PE {float(lead['pe']):.1f}")
+        if lead.get("pb") is not None:
+            basic.append(f"PB {float(lead['pb']):.1f}")
+        basic.append(f"候选 {len(items)} 只")
+        if lead.get("sector_ct") is not None:
+            basic.append(f"主线聚集 {int(lead.get('sector_ct', 0))}")
+
+        flow = _flow_note(_load_fundflow_snapshot(lead["code"]))
+        rows.append({
+            "片区(行业)": industry,
+            "代表股": f"{lead.get('name', lead['code'])}({lead['code']})",
+            "基本面锚点": " / ".join(basic),
+            "消息面要盯": "；".join(event_hits[:2]) if event_hits else "继续盯业绩预告、政策催化、订单/涨价类新闻。",
+            "资金盯盘": flow,
+        })
+    return rows
 
 
 # ==================== 实时事件雷达 (radar_pull + radar_worker → memory.db) ====================
@@ -59,6 +180,7 @@ st.subheader("📡 实时事件雷达")
 _rc1, _rc2 = st.columns([1, 4])
 win_h = _rc1.selectbox("时间窗", [6, 12, 24, 48], index=2,
                        format_func=lambda h: f"近 {h}h", key="radar_win")
+latest_rep = _latest_report_or_none()
 try:
     agg, feed = _load_radar(int(win_h))
 except Exception as e:                                  # DB 不存在/未拉取时不崩
@@ -103,6 +225,16 @@ if agg is not None:
         st.caption(f"⚠️ 仅沪深主板(已排除科创板/创业板);conf={MIN_CONF}~1 越高越可信;半衰期短、必带止损;手动下单先核对现价是否已冲高(已price-in=yes 就别追)。这是候选不是买入指令。")
     else:
         st.info(f"窗口内暂无 conf≥{MIN_CONF} 的主板深挖候选(科创板/创业板已排除)。radar_worker 深挖后出现;若一直为空,确认 worker 在跑且 LLM key 有效。")
+
+    # —— 先选片区,再盯资金 (行业/基本面/消息/特大单vs小单) —— 
+    st.markdown("#### 🏘 先选片区, 再盯资金")
+    st.info("像买房先选片区：先看行业基本面和消息催化，再回到代表股盯资金结构。重点看特大单/大单是否持续净流入，小单是不是在反向接盘。")
+    sector_watch = _build_sector_watch_rows(latest_rep, agg, feed)
+    if sector_watch:
+        st.dataframe(pd.DataFrame(sector_watch), use_container_width=True, hide_index=True, height=250)
+        st.caption("用法: 先盯 3~4 个行业片区，不急着只盯一只股。行业逻辑没坏、消息继续强化，再看代表股是否出现特大单吸筹 + 小单流出。")
+    else:
+        st.info("暂无行业观察板。等 `daily_advisor.py` 生成最新推荐后，这里会把行业、基本面和资金流一起串起来。")
 
     # —— 最新快讯流 (原始 radar_event → 新闻资讯) ——
     st.markdown("#### 📰 最新快讯流")
