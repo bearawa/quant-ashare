@@ -41,16 +41,53 @@ BASE_WEIGHTS = {
     "illiq20": 0.12,
     "amt_trend": 0.08,
 }
+SESSION_LABELS = {"am": "早盘", "pm": "午盘", "legacy": "单次版"}
+SESSION_ORDER = {"am": 0, "pm": 1, "legacy": 2}
+
+
+def _report_session(report: dict) -> str:
+    s = str(report.get("session") or "").strip().lower()
+    return s if s in {"am", "pm"} else "legacy"
+
+
+def _report_key(report: dict) -> str:
+    date = str(report.get("date", ""))
+    session = _report_session(report)
+    return f"{date}_{session}" if session != "legacy" else date
+
+
+def _report_label(report: dict) -> str:
+    date = str(report.get("date", ""))
+    session = _report_session(report)
+    if session == "legacy":
+        return date
+    return f"{date} {SESSION_LABELS[session]}"
+
+
+def _history_key(item: dict) -> str:
+    if item.get("report_key"):
+        return str(item["report_key"])
+    return _report_key(item)
+
+
+def _history_sort_key(item: dict) -> tuple[str, int, str]:
+    date = str(item.get("date", ""))
+    session = str(item.get("session") or "").strip().lower()
+    if session not in SESSION_ORDER:
+        session = "legacy"
+    return date, SESSION_ORDER.get(session, 99), _history_key(item)
 
 
 def all_reports() -> list[dict]:
     reports = []
     for path in sorted(REPORT_DIR.glob("20*.json")):
         try:
-            reports.append(json.loads(path.read_text(encoding="utf-8")))
+            rep = json.loads(path.read_text(encoding="utf-8"))
+            rep.setdefault("report_key", _report_key(rep))
+            reports.append(rep)
         except Exception:
             continue
-    return reports
+    return sorted(reports, key=_history_sort_key)
 
 
 def load_history() -> list[dict]:
@@ -58,16 +95,21 @@ def load_history() -> list[dict]:
         return []
     try:
         data = json.loads(HISTORY.read_text(encoding="utf-8"))
-        return data if isinstance(data, list) else []
+        if not isinstance(data, list):
+            return []
+        for item in data:
+            if isinstance(item, dict):
+                item.setdefault("report_key", _history_key(item))
+        return sorted(data, key=_history_sort_key)
     except Exception:
         return []
 
 
 def next_pending_report(history: list[dict]) -> dict | None:
     """Pick the earliest report that is not yet in review history."""
-    done = {str(h.get("date")) for h in history}
+    done = {_history_key(h) for h in history}
     for rep in all_reports():
-        if str(rep.get("date")) not in done:
+        if _report_key(rep) not in done:
             return rep
     return None
 
@@ -142,6 +184,8 @@ def evaluate(report: dict, close_map: dict[str, float]) -> dict:
     avg = float(np.mean([row["chg"] for row in rows]))
     return {
         "date": report["date"],
+        "session": _report_session(report),
+        "report_key": _report_key(report),
         "n": len(rows),
         "hit": hit,
         "avg": avg,
@@ -213,10 +257,12 @@ def build_md(
     ev_factor: dict | None = None,
 ) -> str:
     flag = "达标" if roll_hit >= TARGET_HIT else "低于红线"
+    session_label = SESSION_LABELS.get(ev.get("session", "legacy"), ev.get("session", ""))
+    report_label = f"{ev['date']} {session_label}".strip()
     lines = [
         f"# 每日复盘 {datetime.now():%Y-%m-%d}",
         "",
-        f"评估报告日: **{ev['date']}**",
+        f"评估报告: **{report_label}**",
         f"闭环观察日: **{ev.get('eval_date', '未知')}**",
         f"- 命中率: **{ev['hit']:.0%}**",
         f"- 平均收益: **{ev['avg']:+.2%}**",
@@ -254,81 +300,90 @@ def main() -> int:
     print("=" * 56)
 
     history = load_history()
-    rep = next_pending_report(history)
-    if not rep:
-        print("  no pending report, skip")
-        return 0
+    processed = 0
+    while True:
+        rep = next_pending_report(history)
+        if not rep:
+            if processed == 0:
+                print("  no pending report, skip")
+            break
 
-    panel_codes = list((rep.get("ic_panel") or {}).keys())
-    codes = panel_codes or [r["code"] for r in rep.get("recommendations", [])]
-    recs_factor = rep.get("recommendations_factor") or []
-    if recs_factor:
-        seen = set(codes)
-        codes = list(codes) + [r["code"] for r in recs_factor if r["code"] not in seen]
+        panel_codes = list((rep.get("ic_panel") or {}).keys())
+        codes = panel_codes or [r["code"] for r in rep.get("recommendations", [])]
+        recs_factor = rep.get("recommendations_factor") or []
+        if recs_factor:
+            seen = set(codes)
+            codes = list(codes) + [r["code"] for r in recs_factor if r["code"] not in seen]
 
-    print(f"  evaluate report {rep['date']} with {len(codes)} codes...")
-    close_map, eval_date = fetch_next_close(codes, rep["date"])
-    if not close_map:
-        print("  next trading-day close not available yet, or data source failed")
-        return 0
+        print(f"  evaluate report {_report_label(rep)} with {len(codes)} codes...")
+        close_map, eval_date = fetch_next_close(codes, rep["date"])
+        if not close_map:
+            print("  next trading-day close not available yet, or data source failed")
+            break
 
-    ev = evaluate(rep, close_map)
-    if not ev:
-        print("  report cannot be evaluated with current data")
-        return 0
-    ev["eval_date"] = eval_date
-    ic = compute_factor_ic(rep, close_map)
+        ev = evaluate(rep, close_map)
+        if not ev:
+            print("  report cannot be evaluated with current data")
+            break
+        ev["eval_date"] = eval_date
+        ic = compute_factor_ic(rep, close_map)
 
-    ev_factor = None
-    if recs_factor and rep.get("debate_enabled"):
-        ev_factor = evaluate({**rep, "recommendations": recs_factor}, close_map)
+        ev_factor = None
+        if recs_factor and rep.get("debate_enabled"):
+            ev_factor = evaluate({**rep, "recommendations": recs_factor}, close_map)
 
-    history = [item for item in history if item.get("date") != ev["date"]]
-    row = {
-        "date": ev["date"],
-        "eval_date": eval_date,
-        "n": ev["n"],
-        "hit": ev["hit"],
-        "avg": ev["avg"],
-        "driver": ev["driver"],
-        "ic": ic,
-    }
-    if ev_factor:
-        row["hit_factor"] = ev_factor["hit"]
-        row["avg_factor"] = ev_factor["avg"]
-        row["n_factor"] = ev_factor["n"]
-    history.append(row)
-    history = sorted(history, key=lambda item: str(item.get("date", "")))
+        report_key = _report_key(rep)
+        history = [item for item in history if _history_key(item) != report_key]
+        row = {
+            "date": ev["date"],
+            "session": ev.get("session", _report_session(rep)),
+            "report_key": report_key,
+            "eval_date": eval_date,
+            "n": ev["n"],
+            "hit": ev["hit"],
+            "avg": ev["avg"],
+            "driver": ev["driver"],
+            "ic": ic,
+        }
+        if ev_factor:
+            row["hit_factor"] = ev_factor["hit"]
+            row["avg_factor"] = ev_factor["avg"]
+            row["n_factor"] = ev_factor["n"]
+        history.append(row)
+        history = sorted(history, key=_history_sort_key)
 
-    roll = history[-ROLL_N:]
-    roll_hit = float(np.mean([item["hit"] for item in roll])) if roll else 0.0
-    new_weights, note, adapted = adapt_weights(history)
+        roll = history[-ROLL_N:]
+        roll_hit = float(np.mean([item["hit"] for item in roll])) if roll else 0.0
+        new_weights, note, adapted = adapt_weights(history)
 
-    md = build_md(ev, roll_hit, adapted, note, ic, ev_factor)
-    print("\n" + md)
+        md = build_md(ev, roll_hit, adapted, note, ic, ev_factor)
+        print("\n" + md)
 
-    if args.dry_run:
-        print("  dry-run, skip write/send")
-        return 0
+        if args.dry_run:
+            processed += 1
+            continue
 
-    HISTORY.write_text(
-        json.dumps(history, ensure_ascii=False, indent=2),
-        encoding="utf-8",
-    )
-    if adapted:
-        WEIGHTS_FILE.parent.mkdir(parents=True, exist_ok=True)
-        WEIGHTS_FILE.write_text(
-            json.dumps(new_weights, ensure_ascii=False, indent=2),
+        HISTORY.write_text(
+            json.dumps(history, ensure_ascii=False, indent=2),
             encoding="utf-8",
         )
-        print(f"  wrote optimized weights -> {WEIGHTS_FILE.name}")
-    elif WEIGHTS_FILE.exists():
-        WEIGHTS_FILE.unlink()
-        print(f"  removed {WEIGHTS_FILE.name}, fallback to default weights")
+        if adapted:
+            WEIGHTS_FILE.parent.mkdir(parents=True, exist_ok=True)
+            WEIGHTS_FILE.write_text(
+                json.dumps(new_weights, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+            print(f"  wrote optimized weights -> {WEIGHTS_FILE.name}")
+        elif WEIGHTS_FILE.exists():
+            WEIGHTS_FILE.unlink()
+            print(f"  removed {WEIGHTS_FILE.name}, fallback to default weights")
 
-    ok = wechat_send(md, title=f"每日复盘 {ev['date']} 命中{ev['hit']:.0%}")
-    print("  wechat pushed" if ok else "  wechat push failed")
-    return 0
+        session_label = SESSION_LABELS.get(ev.get("session", "legacy"), ev.get("session", ""))
+        ok = wechat_send(md, title=f"每日复盘 {ev['date']} {session_label} 命中{ev['hit']:.0%}")
+        print("  wechat pushed" if ok else "  wechat push failed")
+        processed += 1
+
+    return 0 if processed or args.dry_run else 0
 
 
 if __name__ == "__main__":

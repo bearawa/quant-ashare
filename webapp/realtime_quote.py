@@ -30,8 +30,8 @@ def _secid(code: str) -> str:
     return f"1.{code}" if code.startswith("6") else f"0.{code}"
 
 
-def realtime_quote(code: str, timeout: int = 5) -> dict | None:
-    """单只股票实时报价 (东财).
+def _em_realtime_quote(code: str, timeout: int = 5) -> dict | None:
+    """单只股票实时报价 (东财直连, 慢且当前接口经常拉空 — 仅作 klineshare 失败兜底).
 
     Returns: {code, name, price, change_pct, volume, amount, high, low, pre_close}
     """
@@ -68,14 +68,35 @@ def realtime_quote(code: str, timeout: int = 5) -> dict | None:
     }
 
 
+def realtime_quote(code: str, timeout: int = 5) -> dict | None:
+    """单只股票实时报价. klineshare 为主 (快, 稳), 东财直连兜底.
+
+    Returns: {code, name, price, change_pct, volume, amount, high, low, pre_close}
+    """
+    try:
+        from data_adapter import klineshare as ks
+        q = ks.realtime_quote(code, timeout=timeout)
+        if q and q.get("price"):
+            return q
+    except Exception:
+        pass
+    return _em_realtime_quote(code, timeout=timeout)
+
+
 def batch_realtime(codes: list[str]) -> dict[str, dict]:
-    """批量实时行情 (东财 clist 接口更高效)."""
+    """批量实时行情. klineshare 一次请求最多 20 只 (比东财逐只循环快一个数量级),
+    缺失的再用东财逐只兜底."""
     if not codes:
         return {}
-    # 用 stock/get 循环, 稳但慢; 也可以直接 clist (一次拉 N 只)
-    out = {}
-    for c in codes:
-        q = realtime_quote(c)
+    out: dict[str, dict] = {}
+    try:
+        from data_adapter import klineshare as ks
+        out = ks.batch_realtime(codes)
+    except Exception:
+        out = {}
+    missing = [c for c in codes if c not in out or not out[c].get("price")]
+    for c in missing:
+        q = _em_realtime_quote(c)
         if q:
             out[c] = q
         time.sleep(0.03)

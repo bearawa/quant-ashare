@@ -24,6 +24,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -43,6 +44,32 @@ from scripts import dazi_monitor as dz
 from notifier.wechat import send as wechat_send
 
 REPORT_DIR = ROOT / "output" / "daily_report"
+SESSION_LABELS = {"am": "早盘", "pm": "午盘"}
+SESSION_ORDER = {"am": 0, "pm": 1, "legacy": 2}
+
+
+def _infer_session(now: datetime | None = None) -> str:
+    now = now or datetime.now()
+    return "am" if (now.hour < 12 or (now.hour == 12 and now.minute < 30)) else "pm"
+
+
+def _report_session(session: str | None) -> str:
+    s = str(session or "").strip().lower()
+    return s if s in SESSION_LABELS else "legacy"
+
+
+def _report_id(date: str, session: str | None) -> str:
+    s = _report_session(session)
+    return f"{date}_{s}" if s != "legacy" else date
+
+
+def _report_sort_key(path: Path) -> tuple[str, int, str]:
+    m = re.match(r"^(\d{4}-\d{2}-\d{2})(?:_(am|pm))?$", path.stem)
+    if m:
+        dt = m.group(1)
+        session = m.group(2) or "legacy"
+        return dt, SESSION_ORDER.get(session, 99), path.stem
+    return path.stem, 99, path.stem
 
 # 因子权重 (方向已在 FACTORS 内构造为"越高越好"; amt_trend/illiq 方向弱, 权重小)
 # 默认权重; 若 config/advisor_weights.json 存在 (daily_review 自适应优化写入), 则覆盖 → 闭环自进化
@@ -252,14 +279,23 @@ def market_outlook_llm(mq: dict, top_names: list[str], use_llm: bool) -> str:
 
 
 # ============ 昨日回看 (闭环) ============
-def review_yesterday(close, name_map) -> str | None:
-    """读最近一份历史报告, 用今日收盘算其推荐的表现."""
+def review_yesterday(close, name_map, current_date: str) -> str | None:
+    """读最近一份已完成交易日的历史报告, 用今日收盘算其推荐的表现."""
     if not REPORT_DIR.exists():
         return None
-    past = sorted(REPORT_DIR.glob("20*.json"))
+    past = sorted(REPORT_DIR.glob("20*.json"), key=_report_sort_key)
     if not past:
         return None
-    prev = json.loads(past[-1].read_text(encoding="utf-8"))
+    prev = None
+    for path in past:
+        try:
+            rep = json.loads(path.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        if str(rep.get("date", "")) < current_date:
+            prev = rep
+    if prev is None:
+        return None
     recs = prev.get("recommendations", [])
     if not recs:
         return None
@@ -285,8 +321,9 @@ def review_yesterday(close, name_map) -> str | None:
 
 
 # ============ 报告 ============
-def build_report(date, recs, mq, outlook, review, name_map) -> str:
-    lines = [f"# 📈 明日操作参考 {date}", "",
+def build_report(date, session, recs, mq, outlook, review, name_map) -> str:
+    session_label = SESSION_LABELS.get(session, session)
+    lines = [f"# 📈 明日操作参考 {date} {session_label}", "",
              f"## 🌐 明日大盘", outlook, "",
              f"## 🎯 推荐候选 Top {len(recs)}", ""]
     for i, r in enumerate(recs, 1):
@@ -326,6 +363,8 @@ def main() -> int:
     ap.add_argument("--bars", type=int, default=120)
     ap.add_argument("--no-llm", action="store_true", help="关闭 LLM 明日展望")
     ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--session", choices=["am", "pm"], default=None,
+                    help="报告时段: am=08:50, pm=14:30; 不传则按当前时间自动判断")
     # 多智能体辩论层 (因子候选 → 辩论 → 否决+重排); 默认关, 开启后双榜存档做 A/B
     ap.add_argument("--debate", action="store_true",
                     help="因子候选后加多智能体辩论层 (否决+重排). 默认关 (纯因子)")
@@ -344,8 +383,11 @@ def main() -> int:
     args = ap.parse_args()
 
     date = datetime.now().strftime("%Y-%m-%d")
+    session = _report_session(args.session or _infer_session())
+    session_label = SESSION_LABELS.get(session, session)
+    report_id = _report_id(date, session)
     print("=" * 60)
-    print(f"  每日操作参考 daily_advisor {date} | scope={args.scope}")
+    print(f"  每日操作参考 daily_advisor {date} {session_label} | scope={args.scope}")
     print("=" * 60)
     ks = bt._load_klineshare()
     if not ks.health():
@@ -450,9 +492,9 @@ def main() -> int:
 
     mq = market_quant(close)
     outlook = market_outlook_llm(mq, [r["name"] for r in recs], use_llm=not args.no_llm)
-    review = review_yesterday(close, name_map)
+    review = review_yesterday(close, name_map, date)
 
-    report = build_report(date, recs, mq, outlook, review, name_map)
+    report = build_report(date, session, recs, mq, outlook, review, name_map)
     print("\n" + report)
 
     # 因子截面面板 (全池未加权 z + 收盘价): 供次日 daily_review 算每因子真实 IC
@@ -468,16 +510,22 @@ def main() -> int:
     # 存档 (供次日回看 + IC 计算)
     # 双榜: recommendations=主榜(开辩论则为辩论榜, 否则纯因子); recommendations_factor=纯因子基线 (A/B)
     REPORT_DIR.mkdir(parents=True, exist_ok=True)
-    (REPORT_DIR / f"{date}.json").write_text(json.dumps({
-        "date": date, "market": mq, "outlook": outlook,
+    (REPORT_DIR / f"{report_id}.json").write_text(json.dumps({
+        "date": date,
+        "session": session,
+        "session_label": session_label,
+        "report_id": report_id,
+        "generated_at": datetime.now().isoformat(timespec="seconds"),
+        "market": mq,
+        "outlook": outlook,
         "debate_enabled": bool(args.debate),
         "recommendations": recs, "recommendations_factor": recs_factor,
         "ic_panel": ic_panel}, ensure_ascii=False, indent=2, default=str),
         encoding="utf-8")
-    print(f"\n  存档: output/daily_report/{date}.json"
+    print(f"\n  存档: output/daily_report/{report_id}.json"
           + (" (双榜 A/B: 辩论 + 纯因子)" if args.debate else ""))
 
-    ok = wechat_send(report, title=f"明日操作参考 {date}", dry_run=args.dry_run)
+    ok = wechat_send(report, title=f"明日操作参考 {date} {session_label}", dry_run=args.dry_run)
     if args.dry_run:
         print("  (dry-run, 未实际推送)")
     else:

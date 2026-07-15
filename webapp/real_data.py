@@ -183,9 +183,9 @@ def portfolio_allocation(base_capital: float = 1_000_000, cash_ratio: float = 0.
 def stock_kline(code: str, days: int = 120) -> pd.DataFrame:
     from data_adapter import em_direct
     start, end = _daily_window(max(540, days * 5))
-    df = em_direct.fetch_daily(code, start=start, end=end)
+    df = _ks().fetch_daily(code, start=start, end=end)
     if df is None or df.empty:
-        df = _ks().fetch_daily(code)
+        df = em_direct.fetch_daily(code, start=start, end=end)
     if df is None or df.empty:
         raise ValueError(f"{code} 无日K")
     df = df.tail(days).copy()

@@ -354,8 +354,8 @@ quant-ashare/
 | Radar daemon | `radar_worker.py --once` | 盘中每 5 分钟 | 消费新闻事件 → 分诊/深挖 |
 | Radar 简报 | `radar_briefing.py` | 12:01 / 14:33 / 15:37 | 当日事件情报 → 微信 |
 | 打板监控 | `dazi_monitor.py` | 盘中常驻 | 大单异动扫描 (见下) |
-| 明日操作台 | `daily_advisor.py` (Win 任务 QuantAdvisor) | **14:30** | 尾盘更新 Top-N + 买点/止损/目标 (+ 可选 `--debate` 辩论层) |
-| 盘后复盘 | `daily_review.py` (Win 任务 QuantReview) | **15:20** | 命中率闭环 + IC 自适应因子重加权 |
+| 明日操作台 | `daily_advisor.py` (Win 任务 QuantAdvisor) | **08:50 / 14:30** | 早盘+午盘各更新一次 Top-N + 买点/止损/目标 (+ 可选 `--debate` 辩论层) |
+| 盘后复盘 | `daily_review.py` (Win 任务 QuantReview) | **次日收盘后** | 上午/午盘分别算命中率闭环 + IC 自适应因子重加权 |
 | 持仓跟踪 | `track_picks.py` | 09:25→15:05 | 盘中触发买/止损/止盈 |
 | Leak 自检 | `cron_daily.py --leak-check` | 周日 20:00 | 跑 leak detector 回归 |
 
@@ -372,7 +372,8 @@ bash scripts/install_cron.sh --uninstall  # 卸载
 **Windows** — `.bat` + 任务计划程序, 用 `scripts/harden_tasks.ps1` 让任务"唤醒执行/错过即补/失败重试":
 
 ```
-run_advisor.bat  (daily_advisor 14:30)  run_review.bat (盘后复盘 15:20)
+run_advisor.bat am (daily_advisor 08:50)  run_advisor.bat pm (daily_advisor 14:30)
+run_review.bat     (次日收盘后复盘)
 run_track.bat    (持仓跟踪 09:25)         run_dazi.bat   (打板监控常驻)
 run_webapp.bat   (Streamlit 8501)         run_weekly.bat (周报 周五 ~15:45)
 powershell -File scripts/harden_tasks.ps1   # 加固 QuantAdvisor/QuantReview 任务

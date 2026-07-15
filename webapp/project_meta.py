@@ -11,6 +11,27 @@ ROOT = Path(__file__).resolve().parent.parent
 WEBAPP_DIR = ROOT / "webapp"
 TEST_DIR = ROOT / "tests"
 REPORT_DIR = ROOT / "output" / "daily_report"
+_REPORT_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})(?:_(am|pm))?$")
+_SESSION_LABELS = {"am": "早盘", "pm": "午盘"}
+
+
+def _report_sort_key(path: Path) -> tuple[str, int, str]:
+    m = _REPORT_RE.match(path.stem)
+    if m:
+        session = m.group(2) or "legacy"
+        order = {"am": 0, "pm": 1, "legacy": 2}.get(session, 99)
+        return m.group(1), order, path.stem
+    return path.stem, 99, path.stem
+
+
+def _report_label(stem: str) -> str:
+    m = _REPORT_RE.match(stem)
+    if not m:
+        return stem
+    session = m.group(2)
+    if session in _SESSION_LABELS:
+        return f"{m.group(1)} {_SESSION_LABELS[session]}"
+    return m.group(1)
 
 
 def _iter_python_files():
@@ -42,8 +63,8 @@ def get_project_stats() -> dict[str, int]:
 
 
 def latest_daily_report_date() -> str | None:
-    reports = sorted(REPORT_DIR.glob("20*.json"))
-    return reports[-1].stem if reports else None
+    reports = sorted(REPORT_DIR.glob("20*.json"), key=_report_sort_key)
+    return _report_label(reports[-1].stem) if reports else None
 
 
 def report_status_line() -> str:

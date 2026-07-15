@@ -8,7 +8,7 @@
 from __future__ import annotations
 
 import sys
-import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
@@ -18,7 +18,7 @@ import streamlit as st
 
 from webapp import data_providers as dp
 from webapp import positions_engine as pe
-from webapp.realtime_quote import realtime_quote
+from webapp.realtime_quote import batch_realtime
 from webapp.components import charts
 
 
@@ -39,14 +39,10 @@ with st.container(border=True):
 # ==================== 数据抓取 ====================
 @st.cache_data(ttl=60)
 def fetch_all_data(codes: tuple[str, ...]):
-    """缓存 60 秒, 避免每次交互都拉数据."""
-    kline = {c: dp.get_stock_kline(c, days=120) for c in codes}
-    quotes = {}
-    for c in codes:
-        q = realtime_quote(c)
-        if q and q.get("price"):
-            quotes[c] = q
-        time.sleep(0.05)
+    """缓存 60 秒, 避免每次交互都拉数据. K线逐只请求, 并发拉取避免顺序等待."""
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        kline = dict(zip(codes, pool.map(lambda c: dp.get_stock_kline(c, days=120), codes)))
+    quotes = {c: q for c, q in batch_realtime(list(codes)).items() if q.get("price")}
     return kline, quotes
 
 
