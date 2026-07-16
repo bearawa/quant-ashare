@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -23,6 +24,7 @@ if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8")
 
 from data_adapter import em_direct
+from data_adapter import klineshare as ks
 from notifier.wechat import send as wechat_send
 
 REPORT_DIR = ROOT / "output" / "daily_report"
@@ -120,34 +122,50 @@ def _eval_window(report_date: str, lookahead_days: int = 7) -> tuple[str, str]:
     return base.strftime("%Y%m%d"), end.strftime("%Y%m%d")
 
 
+def _next_close_one(code: str, start: str, end: str, base_dt: pd.Timestamp):
+    """单只股 report_date 之后第一个交易日收盘. klineshare 为主, 东财兜底."""
+    code = str(code).zfill(6)
+    df = None
+    try:
+        df = ks.fetch_daily(code, start=start, end=end)
+    except Exception:
+        df = None
+    if df is None or df.empty:
+        df = em_direct.fetch_daily(code, start, end)
+    if df is None or df.empty:
+        return code, None
+    df = df.copy()
+    df["date"] = pd.to_datetime(df["date"])
+    df = df[df["date"] > base_dt].sort_values("date")
+    if df.empty:
+        return code, None
+    row = df.iloc[0]
+    if pd.isna(row.get("close")):
+        return code, None
+    return code, (row["date"], float(row["close"]))
+
+
 def fetch_next_close(codes: list[str], report_date: str) -> tuple[dict[str, float], str | None]:
     """Fetch the first trading-day close after report_date for each code."""
     start, end = _eval_window(report_date)
-    df = em_direct.bulk_fetch_daily(
-        codes,
-        start=start,
-        end=end,
-        progress=False,
-        use_sina_fallback=True,
-    )
-    if df is None or df.empty:
-        return {}, None
-
-    df = df.copy()
-    df["code"] = df["code"].astype(str).str.zfill(6)
-    df["date"] = pd.to_datetime(df["date"])
     base_dt = pd.Timestamp(report_date)
-    df = df[df["date"] > base_dt].sort_values(["code", "date"])
-    if df.empty:
-        return {}, None
 
-    first = df.groupby("code", as_index=False).first()
-    eval_date = first["date"].min().strftime("%Y-%m-%d")
-    close_map = {
-        str(row["code"]).zfill(6): float(row["close"])
-        for _, row in first.iterrows()
-        if pd.notna(row.get("close"))
-    }
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        results = list(pool.map(
+            lambda c: _next_close_one(c, start, end, base_dt), codes))
+
+    close_map: dict[str, float] = {}
+    eval_dates = []
+    for code, val in results:
+        if val is None:
+            continue
+        dt, close = val
+        close_map[code] = close
+        eval_dates.append(dt)
+
+    if not close_map:
+        return {}, None
+    eval_date = min(eval_dates).strftime("%Y-%m-%d")
     return close_map, eval_date
 
 
