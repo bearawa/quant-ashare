@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import time
 from dataclasses import asdict
+from pathlib import Path
 from typing import Any
 
 import pandas as pd
@@ -23,6 +24,9 @@ from data_adapter.em_direct import fetch_index_daily, fetch_hot_stocks
 from market_regime import RegimeDetector
 from market_regime.detector import MarketRegime
 from utils.logger import logger
+
+_ROOT = Path(__file__).resolve().parent.parent
+_TOP300_FILE = _ROOT / "output" / "universe_top300.txt"
 
 
 # 进程级 fallback 缓存 (无 streamlit 时)
@@ -63,15 +67,32 @@ def _fetch_index_df(days_back: int = 300) -> pd.DataFrame:
 
 
 def _fetch_stocks_snapshot(limit: int = 100) -> tuple[pd.DataFrame, float]:
-    """拉 top-N 活跃股, 估算两市成交额 (亿元).
+    """拉 top-N 活跃股, 估算两市成交额 (亿元). klineshare 为主, 东财兜底.
 
-    容错:
-        东财 clist 接口容易被限频 (与 kline 接口独立). 失败时返回 (空 df, 0.0),
-        让 RegimeDetector 降级到纯指数驱动 (只做 trend+vol 判断, 无 breadth).
+    klineshare 路径: 复用 refresh_universe_top300.py 每日维护的 output/universe_top300.txt
+    (当日成交额 Top300 代码池), 批量实时报价一次拿回 (~1-2s), 不受东财 hot_stocks
+    限频/连通性问题影响。
 
-    注: 东财 hot_stocks 返回的 amount 是元, 需换算.
-    实际两市成交额 ~= top1000 * 放大, 这里用 top100 × 缩放因子近似.
+    注: amount 单位元, 与东财 hot_stocks 口径一致.
+    实际两市成交额 ~= top300 * 放大, 这里用 top300 × 缩放因子近似.
     """
+    try:
+        if _TOP300_FILE.exists():
+            from data_adapter import klineshare as ks
+            lines = _TOP300_FILE.read_text(encoding="utf-8").splitlines()
+            codes = [x.strip() for x in lines if x.strip() and not x.startswith("#")][:limit]
+            if codes:
+                quotes = ks.batch_realtime(codes)
+                if quotes:
+                    df = pd.DataFrame(quotes.values())
+                    df["pct_chg"] = df["change_pct"]
+                    top_amount = df["amount"].fillna(0).astype(float).sum()
+                    # 与 em_direct 路径同口径: top100 成交额求和 × 3.5 (top100 占两市 25-35%)
+                    total_turnover_yi = top_amount * 3.5 / 1e8
+                    return df, total_turnover_yi
+    except Exception as e:
+        logger.warning(f"klineshare 快照失败 ({e.__class__.__name__}), 尝试东财兜底")
+
     try:
         hot = fetch_hot_stocks(limit=limit)
     except Exception as e:
