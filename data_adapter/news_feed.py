@@ -13,14 +13,18 @@
 """
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import json
 import os
 import re
 import subprocess
 import time
+import xml.etree.ElementTree as ET
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import Iterable
+from urllib.parse import quote
 
 import requests
 
@@ -194,9 +198,65 @@ def fetch_eastmoney_kuaixun(timeout: int = 10) -> list[dict]:
     return events
 
 
-# ---------------- 多源分发壳 (当前仅东财; 预留 cls/ths) ----------------
+# ---------------- Google News RSS (美国政策/特朗普言论, 免 key 公开只读) ----------------
+_US_POLICY_QUERIES = [
+    "Trump tariff",
+    "Trump China trade",
+    "Fed rate decision",
+    "US China trade war",
+    "White House China policy",
+]
+_GOOGLE_NEWS_RSS = "https://news.google.com/rss/search?q={q}&hl=en-US&gl=US&ceid=US:en"
+
+
+def _rss_pubdate_to_ts(s: str) -> int:
+    """RFC822 pubDate (如 'Wed, 22 Jul 2026 10:00:00 GMT') → 秒级 epoch. 失败退 now."""
+    try:
+        return int(parsedate_to_datetime(s).timestamp())
+    except Exception:  # noqa: BLE001
+        return int(time.time())
+
+
+def fetch_google_news_rss(queries: list[str] | None = None, per_query_limit: int = 8,
+                          timeout: int = 10) -> list[dict]:
+    """按关键词查 Google News RSS (免 key/免认证公开只读), 归一化为 radar 事件 dict 列表.
+
+    覆盖"美国政策/特朗普言论"这类不在东财快讯里的信号源. 用 stdlib XML 解析,
+    不引 feedparser (对齐项目最小安装原则). 单个 query 失败不影响其它 query.
+    """
+    queries = queries or _US_POLICY_QUERIES
+    events: list[dict] = []
+    for q in queries:
+        url = _GOOGLE_NEWS_RSS.format(q=quote(q))
+        try:
+            text = _http_get(url, timeout=timeout)
+            root = ET.fromstring(text)
+        except Exception as e:  # noqa: BLE001
+            print(f"[news_feed] google_news_us 查询 '{q}' 失败: {e}")
+            continue
+        tag0 = q.split()[0].lower()
+        for item in root.findall(".//item")[:per_query_limit]:
+            title = (item.findtext("title") or "").strip()
+            link = (item.findtext("link") or "").strip()
+            if not title or not link:
+                continue
+            events.append({
+                "id": hashlib.md5(link.encode("utf-8")).hexdigest()[:16],
+                "source": "google_news_us",
+                "ts": _rss_pubdate_to_ts(item.findtext("pubDate") or ""),
+                "code": None,
+                "title": title,
+                "tags": ["us_policy", tag0],
+                "score": 20,
+                "url": link,
+            })
+    return events
+
+
+# ---------------- 多源分发壳 ----------------
 _SOURCES = {
     "eastmoney": fetch_eastmoney_kuaixun,
+    "google_news_us": fetch_google_news_rss,
 }
 
 

@@ -9,6 +9,8 @@ scikit-learn>=1.3.0,<1.6
 # akshare API 漂移严重, 最小版本 pin 为 1.12 (2024 年初起接口稳定)
 akshare>=1.12.0,<1.16
 pyqlib>=0.9.3,<1.0      # 研究 / 回测核心
+# yfinance: 美股隔夜行情 (明日大盘展望背景参考), 免 key 但 Yahoo 底层接口不稳定/易429
+yfinance>=0.2.40,<0.3
 
 # ===== 机器学习 =====
 # LightGBM 为默认训练器 (lgbm_workflow.yaml 使用)

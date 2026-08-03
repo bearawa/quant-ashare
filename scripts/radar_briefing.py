@@ -64,6 +64,7 @@ def collect(since_ts: int, limit: int = 500) -> dict:
                                #   event_title, event_ts, thesis, entry, risk_flags}]
         "supply_chains": [],   # [{event_id, title, chain}]
         "noise_ids": [],       # 可以简单统计数
+        "us_policy": [],       # [{title, event_ts, url, event_type, tradability}]
         "ts_start": since_ts,
         "ts_end": int(time.time()),
     }
@@ -71,6 +72,16 @@ def collect(since_ts: int, limit: int = 500) -> dict:
     for e in events:
         a = e.metadata.get("analysis") or {}
         tr = a.get("triage") or {}
+
+        if e.metadata.get("source") == "google_news_us":
+            agg["us_policy"].append({
+                "title": e.content[:80],
+                "event_ts": e.ts,
+                "url": e.metadata.get("url", ""),
+                "event_type": tr.get("event_type", "待分诊"),
+                "tradability": tr.get("tradability", "?"),
+            })
+
         if not tr:
             continue
         agg["analyzed"] += 1
@@ -189,6 +200,14 @@ def render_markdown(agg: dict, min_conf: float, top: int,
         lines.append(f"(窗口内无 conf≥{min_conf} 的候选)")
         lines.append("")
 
+    # 美国动向 (Google News RSS, 关税/贸易战/美联储/特朗普言论等)
+    if agg.get("us_policy"):
+        lines.append("## 🇺🇸 美国动向")
+        lines.append("")
+        for u in sorted(agg["us_policy"], key=lambda x: -x["event_ts"])[:8]:
+            lines.append(f"- {_fmt_hhmm(u['event_ts'])} [{u['event_type']}] {u['title']}")
+        lines.append("")
+
     # 传导链(按 event_id 去重, 同事件只展示一次)
     seen_events: set = set()
     chains_to_show = []
@@ -231,9 +250,7 @@ def render_markdown(agg: dict, min_conf: float, top: int,
 
 
 # ==================== 飞书推送 ====================
-def send_lark(md, user_id=None, dry_run=False):  # 微信推送(原飞书 lark-cli 已下线)
-    from notifier.wechat import send
-    return send(md, dry_run=dry_run)
+from notifier.wechat import send_lark
 
 
 # ==================== main ====================

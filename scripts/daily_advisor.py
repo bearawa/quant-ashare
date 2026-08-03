@@ -26,6 +26,7 @@ import json
 import os
 import re
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 
@@ -87,6 +88,29 @@ if WEIGHTS_FILE.exists():
     except Exception:
         pass
 
+# Polymarket 宏观基调 → 因子权重微调的敏感度系数 (--macro-tilt 开关控制是否启用).
+# ⚠️ 这组系数是有金融学常识支撑但未经本项目历史数据验证的假设 (risk-off 时偏向
+# 低波动/流动性因子、压低动量类因子的标准 regime 调节思路), 默认关闭, 见 apply_macro_tilt.
+_TILT_SENSITIVITY = {
+    "lowvol20": 0.15, "illiq20": 0.10,
+    "mom20_skip5": -0.15, "maxret20": -0.10,
+    "rev5": 0.0, "amt_trend": 0.0,
+}
+
+
+def apply_macro_tilt(weights: dict, tilt: float, sensitivity: dict = _TILT_SENSITIVITY) -> dict:
+    """按宏观基调 tilt∈[-1,1] 乘性调整因子权重, 归一化. 纯函数, 不改动入参.
+
+    tilt=0 (中性/未启用) 时原样返回 weights (不含本函数调用路径也应等价于不调整).
+    只影响当次打分用的临时权重向量, 调用方不应把结果写回 config/advisor_weights.json
+    (那是 daily_review 自适应闭环的持久化状态, 和本函数是两条互不覆盖的链路).
+    """
+    if not tilt:
+        return dict(weights)
+    adjusted = {k: max(0.0, v * (1 + tilt * sensitivity.get(k, 0.0))) for k, v in weights.items()}
+    total = sum(adjusted.values()) or 1.0
+    return {k: v / total for k, v in adjusted.items()}
+
 
 # ============ 股票池 + 名称 ============
 def build_universe(ks, scope: str) -> tuple[list[str], set[str], dict]:
@@ -113,16 +137,22 @@ def build_universe(ks, scope: str) -> tuple[list[str], set[str], dict]:
 
 
 # ============ 因子打分 ============
-def score_universe(close, amount):
+def score_universe(close, amount, weights: dict | None = None):
     """对面板最新一日算加权因子分数. 返回 (排序后 DataFrame, 原始因子 z 矩阵).
 
-    zmat_raw (未加权的截面 z) 会存进报告, 供次日 daily_review 算每因子真实 IC.
+    zmat_raw (未加权的截面 z) 会存进报告, 供次日 daily_review 算每因子真实 IC —— 与
+    weights 用了多大权重无关 (即使 --macro-tilt 临时调整了权重, IC 计算/自适应调权
+    闭环也不受影响, 见 apply_macro_tilt 文档字符串).
+
+    weights: 不传则回落模块级 WEIGHTS (向后兼容); --macro-tilt 开启时传入
+             apply_macro_tilt() 算出的临时权重.
     """
+    w = weights if weights is not None else WEIGHTS
     t = len(close) - 1
     zraw = {name: _z(FACTORS[name](close, amount, t).reindex(close.columns))
-            for name in WEIGHTS}
+            for name in w}
     zmat_raw = pd.DataFrame(zraw)                    # 未加权原始 z (供 IC 计算)
-    wmat = zmat_raw.mul(pd.Series(WEIGHTS), axis=1)  # 加权后
+    wmat = zmat_raw.mul(pd.Series(w), axis=1)        # 加权后
     out = pd.DataFrame({"score": wmat.sum(axis=1),
                         "top_driver": wmat.abs().idxmax(axis=1)})
     out["score_z"] = (out["score"] - out["score"].mean()) / (out["score"].std() + 1e-9)
@@ -130,21 +160,26 @@ def score_universe(close, amount):
 
 
 # ============ 板块 + 量能资金 (漏斗: 只对 Top-K 候选取行业, 省请求/避限流) ============
-def fetch_meta(ks, codes: list[str]) -> dict:
-    """对候选拉 行业 + 流通股本 + eps/bps (corp_info).
-    用于: 行业中性 / 微盘过滤 / 基本面质量-价值分 (PE/PB/粗ROE). 失败留空.
+def _fetch_meta_one(ks, code: str) -> dict:
+    try:
+        ci = ks.corp_info(code) or {}
+        return {"industry": ci.get("industry", "") or "",
+                "float_shares": float(ci.get("float_shares") or 0),
+                "eps": float(ci.get("eps_last_year") or 0),
+                "bps": float(ci.get("bps") or 0)}
+    except Exception:
+        return {"industry": "", "float_shares": 0.0, "eps": 0.0, "bps": 0.0}
+
+
+def fetch_meta(ks, codes: list[str], workers: int = 8) -> dict:
+    """对候选拉 行业 + 流通股本 + eps/bps (corp_info). 并发拉取 (corp scope 200次/分钟无日上限).
+    用于: 行业中性 / 微盘过滤 / 基本面质量-价值分 (PE/PB/粗ROE) / 板块超额收益. 失败留空.
     """
-    meta = {}
-    for c in codes:
-        try:
-            ci = ks.corp_info(c) or {}
-            meta[c] = {"industry": ci.get("industry", "") or "",
-                       "float_shares": float(ci.get("float_shares") or 0),
-                       "eps": float(ci.get("eps_last_year") or 0),
-                       "bps": float(ci.get("bps") or 0)}
-        except Exception:
-            meta[c] = {"industry": "", "float_shares": 0.0, "eps": 0.0, "bps": 0.0}
-    return meta
+    if not codes:
+        return {}
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        results = list(pool.map(lambda c: _fetch_meta_one(ks, c), codes))
+    return dict(zip(codes, results))
 
 
 def compute_quality_value(meta: dict, last_close) -> pd.Series:
@@ -172,6 +207,25 @@ def compute_quality_value(meta: dict, last_close) -> pd.Series:
         return (s - s.mean()) / (s.std() + 1e-9)
 
     return z(df["ey"]) * 0.4 + z(df["roe"]) * 0.4 + z(df["by"]) * 0.2
+
+
+def sector_returns(ret: pd.Series, ind_map: dict, min_n: int = 3) -> dict[str, tuple[float, int]]:
+    """按行业分组算候选池样本内当日平均涨跌幅. 展示用, 不进打分.
+
+    ⚠️ 这是候选池(约300+只)内的样本均值, 不是官方行业指数/全市场行业均值
+    (klineshare catalog 接口当前套餐 locked, 拿不到完整成分股列表).
+    样本数 < min_n 的行业视为不可靠, 不产出均值 (避免单只股票撑起一个"行业均值"的假象).
+    """
+    groups: dict[str, list[float]] = {}
+    for code, ind in ind_map.items():
+        if not ind or code not in ret.index:
+            continue
+        r = ret[code]
+        if pd.isna(r):
+            continue
+        groups.setdefault(ind, []).append(float(r))
+    return {ind: (float(np.mean(vals)), len(vals))
+            for ind, vals in groups.items() if len(vals) >= min_n}
 
 
 def enrich_and_rerank(close, amount, scored, ind_map, top_k, w_vol=0.30, w_sector=0.15):
@@ -239,10 +293,16 @@ def market_quant(close) -> dict:
     return {"up": up, "down": down, "flat": flat, "breadth": breadth, "regime": regime}
 
 
-def market_outlook_llm(mq: dict, top_names: list[str], use_llm: bool) -> str:
-    """用 LLM 生成一段明日展望; 失败/关闭则返回量化摘要."""
+def market_outlook_llm(mq: dict, top_names: list[str], use_llm: bool, us_overnight: str = "") -> str:
+    """用 LLM 生成一段明日展望; 失败/关闭则返回量化摘要.
+
+    us_overnight: data_adapter.us_market.format_summary() 产出的隔夜美股一行摘要
+    (只作 LLM 叙述背景, 没有"哪只A股该跟随英伟达"的映射表, 不做任何个股/因子打分).
+    """
     quant = (f"上证 {mq['regime']}; 全池涨跌家数 {mq['up']}↑/{mq['down']}↓ "
              f"(涨占比 {mq['breadth']:.0%})")
+    if us_overnight:
+        quant += f"\n{us_overnight}"
     if not use_llm:
         return quant
     try:
@@ -321,11 +381,15 @@ def review_yesterday(close, name_map, current_date: str) -> str | None:
 
 
 # ============ 报告 ============
-def build_report(date, session, recs, mq, outlook, review, name_map) -> str:
+def build_report(date, session, recs, mq, outlook, review, name_map, macro_info=None) -> str:
     session_label = SESSION_LABELS.get(session, session)
     lines = [f"# 📈 明日操作参考 {date} {session_label}", "",
-             f"## 🌐 明日大盘", outlook, "",
-             f"## 🎯 推荐候选 Top {len(recs)}", ""]
+             f"## 🌐 明日大盘", outlook, ""]
+    if macro_info and macro_info.get("n_markets"):
+        lean = "risk-off" if macro_info["tilt"] > 0 else "risk-on"
+        lines += [f"🌍 宏观基调(Polymarket): {lean} {macro_info['tilt']:+.2f}"
+                  f"(命中{macro_info['n_markets']}个市场)", ""]
+    lines += [f"## 🎯 推荐候选 Top {len(recs)}", ""]
     for i, r in enumerate(recs, 1):
         tag = "⭐自选" if r["is_watch"] else ""
         p = r["plan"]
@@ -338,9 +402,12 @@ def build_report(date, session, recs, mq, outlook, review, name_map) -> str:
         if r.get("roe") is not None:
             fund.append(f"ROE{r['roe']}%")
         fund_s = ("  💰 " + " ".join(fund)) if fund else ""
+        gap = r.get("sector_gap")
+        gap_s = (f"  📊超额{gap:+.1f}pct(行业均{r['sector_ret']:+.1f}%,样本{r['sector_n']}只)"
+                 if gap is not None else "")
         lines += [
             f"**{i}. {r['name']}({r['code']})** 分{r['score_z']:+.2f} [{r['top_driver']}] {tag}",
-            f"  🏷 {ind}{hot}{vol}{fund_s}",
+            f"  🏷 {ind}{hot}{vol}{fund_s}{gap_s}",
             f"  现价 ¥{r['last_close']:.2f} | 买入 {p['buy_lo']}~{p['buy_hi']} | "
             f"止损 {p['stop']}(-{p['stop_pct']:.0%}) | 止盈 {p['target']}(+{p['tgt_pct']:.0%})",
             f"  ⏱ {p['entry']}", ""]
@@ -349,6 +416,7 @@ def build_report(date, session, recs, mq, outlook, review, name_map) -> str:
     lines += ["---",
               "🧮 打分: 量价6因子80% + 基本面质量-价值(PE/PB/ROE)20%",
               "🛡 风控: 已过滤 ST/微盘 + 行业中性(同行业≤2只) + Top20 分散",
+              "📊 超额收益 = 候选池内同行业样本均值之差, 非官方行业指数(样本<3只不显示)",
               "⚠️ 纪律化候选, 非投资建议; 单因子 IC 未达显著, 务必带止损、轻仓验证。"]
     return "\n".join(lines)
 
@@ -362,6 +430,9 @@ def main() -> int:
     ap.add_argument("--qv-weight", type=float, default=0.2, help="基本面质量-价值分权重 (量价占 1-该值)")
     ap.add_argument("--bars", type=int, default=120)
     ap.add_argument("--no-llm", action="store_true", help="关闭 LLM 明日展望")
+    ap.add_argument("--macro-tilt", action="store_true",
+                    help="启用 Polymarket 宏观基调调节因子权重 (默认关, 未经本项目"
+                         "历史数据验证的假设, 建议先观察 2-4 周再决定是否默认开启)")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--session", choices=["am", "pm"], default=None,
                     help="报告时段: am=08:50, pm=14:30; 不传则按当前时间自动判断")
@@ -397,14 +468,32 @@ def main() -> int:
     print(f"  股票池 {len(codes)} 只, 拉日K (bars={args.bars})...")
     close, open_, amount = bt.build_panels(ks, codes, args.bars)
 
+    # 0) Polymarket 宏观基调 (默认关; 只影响本次打分用的临时权重, 不写回 advisor_weights.json)
+    macro_info = None
+    weights_today = WEIGHTS
+    if args.macro_tilt:
+        from data_adapter.polymarket import compute_macro_tilt
+        macro_info = compute_macro_tilt()
+        weights_today = apply_macro_tilt(WEIGHTS, macro_info["tilt"])
+        print(f"  [宏观基调] Polymarket tilt={macro_info['tilt']:+.2f} "
+              f"(命中{macro_info['n_markets']}个市场)")
+
     # 1) 量价 6 因子给全池打分
-    scored, zmat_raw = score_universe(close, amount)
+    scored, zmat_raw = score_universe(close, amount, weights=weights_today)
     last = close.iloc[-1]
+    ret = close.iloc[-1] / close.iloc[-2] - 1  # 当日涨跌幅 (同 market_quant 口径)
     # 2) 漏斗: 取足够宽的候选(过滤会淘汰不少), 拉行业+流通市值
     top_k = min(len(scored), max(args.top * 5, 80))
     print(f"  量价打分完成, 对 Top-{top_k} 拉行业+流通市值 (行业中性/微盘过滤)...")
     meta = fetch_meta(ks, list(scored.index[:top_k]))
     ind_map = {c: m["industry"] for c, m in meta.items()}
+    # 2b) 板块差距: 扩大行业标签覆盖到全池(而非仅 top_k), 算候选池内行业均值更靠谱
+    extra_codes = [c for c in close.columns if c not in meta]
+    meta_wide_ind = dict(ind_map)
+    if extra_codes:
+        print(f"  拉剩余 {len(extra_codes)} 只行业标签 (算板块差距)...")
+        meta_wide_ind.update({c: m["industry"] for c, m in fetch_meta(ks, extra_codes).items()})
+    sret = sector_returns(ret, meta_wide_ind)
     # 3) 叠加 板块热度 + 量能资金代理, 综合重排
     ranked = enrich_and_rerank(close, amount, scored, ind_map, top_k)
 
@@ -442,6 +531,9 @@ def main() -> int:
             continue
         rr = ranked.loc[code]
         px = float(last[code]); eps = m.get("eps", 0.0); bps = m.get("bps", 0.0)
+        ind_ret, ind_n = sret.get(ind, (None, 0))
+        stock_ret = float(ret.get(code)) if code in ret.index and pd.notna(ret.get(code)) else None
+        sector_gap = (stock_ret - ind_ret) if (stock_ret is not None and ind_ret is not None) else None
         recs.append({
             "code": code, "name": nm or code,
             "is_watch": code in watch_set,
@@ -455,6 +547,9 @@ def main() -> int:
             "roe": round(eps / bps * 100, 1) if bps > 0 else None,
             "float_mcap_yi": round(mcap / 1e8, 1) if mcap else None,
             "last_close": px,
+            "sector_ret": round(ind_ret * 100, 2) if ind_ret is not None else None,
+            "sector_gap": round(sector_gap * 100, 2) if sector_gap is not None else None,
+            "sector_n": ind_n,
             "plan": price_plan(px, float(ma5[code]), float(ma20[code])),
         })
         ind_cnt[ind] = ind_cnt.get(ind, 0) + 1
@@ -491,10 +586,18 @@ def main() -> int:
         recs = recs[:args.top]
 
     mq = market_quant(close)
-    outlook = market_outlook_llm(mq, [r["name"] for r in recs], use_llm=not args.no_llm)
+    us_overnight = ""
+    if session == "am":  # pm 场次隔夜数据已过时, 跳过省一次外部调用
+        try:
+            from data_adapter.us_market import fetch_overnight_us, format_summary
+            us_overnight = format_summary(fetch_overnight_us())
+        except Exception:
+            us_overnight = ""
+    outlook = market_outlook_llm(mq, [r["name"] for r in recs], use_llm=not args.no_llm,
+                                 us_overnight=us_overnight)
     review = review_yesterday(close, name_map, date)
 
-    report = build_report(date, session, recs, mq, outlook, review, name_map)
+    report = build_report(date, session, recs, mq, outlook, review, name_map, macro_info)
     print("\n" + report)
 
     # 因子截面面板 (全池未加权 z + 收盘价): 供次日 daily_review 算每因子真实 IC
@@ -519,6 +622,7 @@ def main() -> int:
         "market": mq,
         "outlook": outlook,
         "debate_enabled": bool(args.debate),
+        "macro_tilt": macro_info,
         "recommendations": recs, "recommendations_factor": recs_factor,
         "ic_panel": ic_panel}, ensure_ascii=False, indent=2, default=str),
         encoding="utf-8")
