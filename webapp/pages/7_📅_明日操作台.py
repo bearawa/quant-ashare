@@ -3,43 +3,24 @@ from __future__ import annotations
 
 import importlib.util
 import json
-import re
 import sys
 import time
 from collections import defaultdict
+from datetime import datetime
 from pathlib import Path
 
 import pandas as pd
 import streamlit as st
 
+from webapp.project_meta import REPORT_DIR, _report_sort_key, _report_label
+
 ROOT = Path(__file__).resolve().parent.parent.parent
-REPORT_DIR = ROOT / "output" / "daily_report"
 HISTORY = REPORT_DIR / "_review_history.json"
-REPORT_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})(?:_(am|pm))?$")
 SESSION_LABELS = {"am": "早盘", "pm": "午盘"}
-SESSION_ORDER = {"am": 0, "pm": 1, "legacy": 2}
 
 st.set_page_config(page_title="明日操作台", page_icon="📅", layout="wide")
 st.title("📅 明日操作台")
 st.caption("daily_advisor 每日推荐 + daily_review 命中率闭环 · 08:50 / 14:30 生成，次日收盘后分别复盘")
-
-
-def _report_sort_key(path: Path) -> tuple[str, int, str]:
-    m = REPORT_RE.match(path.stem)
-    if m:
-        session = m.group(2) or "legacy"
-        return m.group(1), SESSION_ORDER.get(session, 99), path.stem
-    return path.stem, 99, path.stem
-
-
-def _report_label(stem: str) -> str:
-    m = REPORT_RE.match(stem)
-    if not m:
-        return stem
-    session = m.group(2)
-    if session in SESSION_LABELS:
-        return f"{m.group(1)} {SESSION_LABELS[session]}"
-    return m.group(1)
 
 
 def _load_reports() -> list[dict]:
@@ -163,6 +144,12 @@ def _build_sector_watch_rows(rep: dict | None, agg: dict | None, feed: list[dict
     return rows
 
 
+def _today_open_ts() -> int:
+    """今日 9:00 (开盘) 的时间戳, 用于"全天"窗口."""
+    now = datetime.now()
+    return int(now.replace(hour=9, minute=0, second=0, microsecond=0).timestamp())
+
+
 @st.cache_data(ttl=30, show_spinner=False)
 def _load_radar(hours: int):
     if str(ROOT) not in sys.path:
@@ -176,7 +163,7 @@ def _load_radar(hours: int):
     nf = importlib.util.module_from_spec(nf_spec)
     nf_spec.loader.exec_module(nf)
 
-    since = int(time.time()) - hours * 3600
+    since = _today_open_ts() if hours == 0 else int(time.time()) - hours * 3600
     agg = rb.collect(since)
     store = MemoryStore()
     feed = [
@@ -195,7 +182,11 @@ def _load_radar(hours: int):
 
 st.subheader("📡 实时事件雷达")
 c1, c2 = st.columns([1, 4])
-win_h = c1.selectbox("时间窗", [6, 12, 24, 48], index=2, format_func=lambda h: f"近 {h}h", key="radar_win")
+win_h = c1.selectbox(
+    "时间窗", [0, 6, 12, 24, 48], index=0,
+    format_func=lambda h: "全天 (今日9点起)" if h == 0 else f"近 {h}h",
+    key="radar_win",
+)
 latest_rep = _latest_report_or_none()
 
 try:
@@ -255,6 +246,22 @@ if agg is not None:
     else:
         st.info("暂无行业观察板。等 `daily_advisor.py` 生成最新推荐后，这里会把行业、基本面和资金流一起串起来。")
 
+    if agg.get("us_policy"):
+        st.markdown("#### 🇺🇸 美国动向")
+        st.caption("Google News RSS(关税/贸易战/美联储/特朗普言论等), 独立于东财快讯, 20分钟拉一次")
+        us_rows = sorted(agg["us_policy"], key=lambda x: -x["event_ts"])[:10]
+        st.dataframe(
+            pd.DataFrame([
+                {
+                    "时间": time.strftime("%m-%d %H:%M", time.localtime(u["event_ts"])),
+                    "分诊": u["event_type"],
+                    "标题": u["title"],
+                } for u in us_rows
+            ]),
+            use_container_width=True,
+            hide_index=True,
+        )
+
     st.markdown("#### 🗞️ 最新快讯流")
     if feed:
         st.dataframe(
@@ -292,6 +299,16 @@ c2.metric("涨跌家数", f"{mq.get('up', '—')} / {mq.get('down', '—')}")
 c3.metric("涨占比", f"{mq.get('breadth', 0):.0%}")
 st.markdown(rep.get("outlook", "—"))
 
+macro = rep.get("macro_tilt")
+if macro and macro.get("n_markets"):
+    lean = "risk-off" if macro["tilt"] > 0 else "risk-on"
+    st.caption(
+        f"🌍 宏观基调(Polymarket): {lean} {macro['tilt']:+.2f} "
+        f"(命中{macro['n_markets']}个市场) — 只调节因子权重, 不是个股信号"
+    )
+    with st.expander("查看命中的 Polymarket 市场明细"):
+        st.dataframe(pd.DataFrame(macro["markets"]), use_container_width=True, hide_index=True)
+
 debate_on = rep.get("debate_enabled") or any("debate_view" in r for r in rep.get("recommendations", []))
 _VIEW_EMOJI = {"bullish": "看多", "bearish": "看空", "neutral": "中性"}
 _RISK_EMOJI = {"approve": "通过", "modify": "调整", "reject": "拒绝"}
@@ -305,6 +322,7 @@ if not debate_on:
 rows = []
 for r in rep.get("recommendations", []):
     p = r.get("plan", {})
+    gap = r.get("sector_gap")
     row = {
         "代码": r["code"],
         "名称": r.get("name", ""),
@@ -313,6 +331,7 @@ for r in rep.get("recommendations", []):
         "驱动因子": r.get("top_driver", ""),
         "行业": r.get("industry", ""),
         "主线聚集": r.get("sector_ct", 0),
+        "板块超额%": f"{gap:+.1f}" if gap is not None else "—",
         "放量x": r.get("amt_ratio", 0),
         "现价": r.get("last_close", 0),
         "买入区间": f"{p.get('buy_lo', '')}~{p.get('buy_hi', '')}",
@@ -335,6 +354,7 @@ st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True)
 cap = "⚠️ 纪律化候选，非投资建议；单因子 IC 未达显著，务必带止损、轻仓验证。"
 if debate_on:
     cap += " 本榜经多智能体辩论否决+重排。"
+cap += " 板块超额% = 候选池内同行业样本均值之差(非官方行业指数, 样本<3只显示—)。"
 st.caption(cap)
 
 if debate_on:
