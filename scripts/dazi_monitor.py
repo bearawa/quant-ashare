@@ -199,6 +199,24 @@ def load_universe(scope: str) -> tuple[list[str], set[str]]:
     return codes, watch_set
 
 
+def fetch_movers(limit: int = 150) -> list[str]:
+    """全市场实时涨幅榜 top N — 单次 HTTP, 免费无配额, 覆盖全市场(~5000只).
+
+    watch/top 两个 scope 都来自静态文件(自选池手动维护 / Top800 是昨日成交额快照),
+    今天临时放量的股票(昨天不活跃)结构性不在这两个池子里, 再怎么扩大静态池也抓不到。
+    这里直接按今日实时涨跌幅对全市场排序取 top N, 不依赖任何预缓存名单, 作为第三条
+    独立输入源, 专门补上"昨天不活跃/今天突然放量"这个缺口。
+    """
+    d = _em_get("https://push2.eastmoney.com/api/qt/clist/get",
+                {"pn": 1, "pz": limit, "po": 1, "fid": "f3",     # f3 = 涨跌幅排序
+                 "fs": "m:0+t:6,m:0+t:80,m:1+t:2,m:1+t:23",       # A股
+                 "fields": "f12,f14,f3", "ut": _UT})
+    diff = ((d or {}).get("data") or {}).get("diff") or []
+    if isinstance(diff, dict):          # 部分 clist/get 响应变体是 {"0": {...}, "1": {...}}
+        diff = list(diff.values())
+    return [str(x["f12"]).zfill(6) for x in diff if x.get("f12")]
+
+
 # ============ 信号计算 ============
 @dataclass
 class Signal:
@@ -380,8 +398,8 @@ def send_serverchan(title: str, md: str) -> bool:
 _EMOJI = {"S": "🔴", "A": "🟠", "B": "🟡", "C": "⚪"}
 
 
-def build_message(sig: Signal, is_watch: bool, regime: str) -> tuple[str, str]:
-    tag = "自选" if is_watch else "全市场"
+def build_message(sig: Signal, is_watch: bool, regime: str, is_mover: bool = False) -> tuple[str, str]:
+    tag = "自选" if is_watch else ("实时涨幅榜" if is_mover else "全市场")
     title = f"{_EMOJI[sig.level]}{sig.level}级大单 {sig.name} {sig.pct_chg:+.1f}% [{tag}]"
     main_txt = ("—" if sig.main_net5 is None else f"{sig.main_net5/1e4:+.0f}万")
     md = "\n".join([
@@ -424,7 +442,8 @@ def _process_one(code: str, th: Thresh) -> Signal | None:
 
 
 def scan_once(codes: list[str], watch_set: set[str], th: Thresh, regime: str,
-              state: dict, dry_run: bool, workers: int = 8) -> int:
+              state: dict, dry_run: bool, workers: int = 8,
+              movers_set: frozenset[str] = frozenset()) -> int:
     """并发拉取全部候选 (本机 requests 每请求要等超时, 靠并发把等待重叠起来),
     推送/state 更新回主线程串行 (避免竞争)."""
     from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -441,11 +460,13 @@ def scan_once(codes: list[str], watch_set: set[str], th: Thresh, regime: str,
                 continue
             hits += 1
             is_watch = code in watch_set
+            is_mover = (not is_watch) and code in movers_set
+            tag_str = "[自选]" if is_watch else ("[实时涨幅]" if is_mover else "")
             print(f"  {_EMOJI[sig.level]}{sig.level} {sig.name}({code}) "
                   f"BOS{sig.bos} 量比{sig.vol_ratio}× 涨{sig.ret5:+.1%} "
-                  f"额{sig.amt5/1e4:.0f}万 {'[自选]' if is_watch else ''}")
+                  f"额{sig.amt5/1e4:.0f}万 {tag_str}")
             if should_push(sig, state):
-                title, md = build_message(sig, is_watch, regime)
+                title, md = build_message(sig, is_watch, regime, is_mover)
                 if dry_run:
                     print("    [dry-run] " + title)
                 else:
@@ -464,13 +485,31 @@ def main() -> int:
     ap.add_argument("--force", action="store_true", help="忽略交易时段限制")
     ap.add_argument("--watch-interval", type=int, default=90, help="自选池轮询秒")
     ap.add_argument("--full-interval", type=int, default=240, help="全市场轮询秒")
+    ap.add_argument("--movers-limit", type=int, default=150, help="实时涨幅榜取前 N 只")
+    ap.add_argument("--no-movers", action="store_true", help="关闭实时涨幅榜第三输入源")
     args = ap.parse_args()
 
     watch_codes, watch_set = load_universe("watch")
     all_codes, _ = load_universe(args.scope)
+
+    def _pull_movers() -> list[str]:
+        """实时涨幅榜: 补上"昨天不活跃/今天临时放量"这批静态池抓不到的票."""
+        if args.no_movers or args.scope == "watch":
+            return []
+        try:
+            return fetch_movers(args.movers_limit)
+        except Exception as e:
+            print(f"  ⚠️ 实时涨幅榜拉取失败 ({e.__class__.__name__}), 本轮跳过")
+            return []
+
+    movers = _pull_movers()
+    movers_set = frozenset(movers)
+    all_codes = list(dict.fromkeys(all_codes + movers))    # 去重, 保序
+
     print("=" * 60)
     print(f"  大单盯盘 dazi_monitor | scope={args.scope} | "
-          f"自选 {len(watch_codes)} 只 / 全池 {len(all_codes)} 只")
+          f"自选 {len(watch_codes)} 只 / 全池 {len(all_codes)} 只 "
+          f"(含实时涨幅榜 {len(movers)} 只)")
     regime_name, th = market_regime()
     print(f"  市场环境: {regime_name} | 量比门槛 B≥{th.vr_B} A≥{th.vr_A} S≥{th.vr_S}")
     print(f"  Server酱: {'已配置' if os.environ.get('SERVERCHAN_SENDKEY') else '未配置(将跳过推送)'}")
@@ -481,12 +520,13 @@ def main() -> int:
     if args.once:
         if not is_trading_hours() and not args.force:
             print(f"  非交易时段 {datetime.now():%H:%M}, --force 可强跑"); return 0
-        n = scan_once(all_codes, watch_set, th, regime_name, state, args.dry_run)
+        n = scan_once(all_codes, watch_set, th, regime_name, state, args.dry_run,
+                      movers_set=movers_set)
         save_state(state)
         print(f"  本轮命中 {n} 个信号")
         return 0
 
-    # 常驻循环: 自选池高频, 全市场低频
+    # 常驻循环: 自选池高频, 全市场(含实时涨幅榜, 每轮重新拉取)低频
     print("  常驻循环启动 (Ctrl+C 退出)")
     last_full = 0.0
     try:
@@ -498,10 +538,16 @@ def main() -> int:
             # 每轮先扫自选池
             print(f"\n[{datetime.now():%H:%M:%S}] 扫自选池 {len(watch_codes)} 只 ({regime_name})")
             scan_once(watch_codes, watch_set, th, regime_name, state, args.dry_run)
-            # 到点扫全市场
+            # 到点扫全市场 (每次重新拉实时涨幅榜, 涨幅榜是分钟级变化的, 不能只拉一次)
             if args.scope != "watch" and (_time.time() - last_full) >= args.full_interval:
-                print(f"[{datetime.now():%H:%M:%S}] 扫全市场 {len(all_codes)} 只")
-                scan_once(all_codes, watch_set, th, regime_name, state, args.dry_run)
+                movers = _pull_movers()
+                movers_set = frozenset(movers)
+                top_codes, _ = load_universe(args.scope)
+                scan_codes = list(dict.fromkeys(top_codes + movers))
+                print(f"[{datetime.now():%H:%M:%S}] 扫全市场 {len(scan_codes)} 只 "
+                      f"(含实时涨幅榜 {len(movers)} 只)")
+                scan_once(scan_codes, watch_set, th, regime_name, state, args.dry_run,
+                          movers_set=movers_set)
                 last_full = _time.time()
             save_state(state)
             _time.sleep(args.watch_interval)

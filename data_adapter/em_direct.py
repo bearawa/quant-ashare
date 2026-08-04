@@ -6,7 +6,6 @@ from __future__ import annotations
 
 import json
 import time
-from typing import Optional
 
 import pandas as pd
 import requests
@@ -216,39 +215,28 @@ def fetch_index_daily(
     return df
 
 
-def fetch_csi300_constituents(timeout: int = 10) -> list[str]:
-    """拉沪深300成分股代码."""
+def fetch_hot_stocks(limit: int = 50, timeout: int = 10, fid: str = "f6") -> list[dict]:
+    """全市场排行榜 top N - 单次 HTTP 调用, 免费无配额.
+
+    fid 控制排序字段: f6=成交额(默认, 活跃股/测试池), f3=涨跌幅(今日实时涨幅榜).
+    覆盖全市场(~5000只), 不依赖任何预先缓存的候选池文件, 可用于捕捉"昨天不活跃、
+    今天临时放量"的股票 —— 静态候选池(如 universe_top800.txt)结构性抓不到这类票.
+    """
     url = "https://push2.eastmoney.com/api/qt/clist/get"
     params = {
-        "pn": 1, "pz": 500, "po": 1,
-        "fid": "f3",
-        "fs": "b:BK0500",     # 沪深300板块
-        "fields": "f12,f14",
-        "ut": "fa5fd1943c7b386f172d6893dbfba10b",
-    }
-    try:
-        r = _SESSION.get(url, params=params, timeout=timeout)
-        data = r.json()
-        diff = data.get("data", {}).get("diff") or []
-        return [d["f12"] for d in diff if "f12" in d][:300]
-    except Exception:
-        return []
-
-
-def fetch_hot_stocks(limit: int = 50, timeout: int = 10) -> list[dict]:
-    """活跃股 top N (按成交额) - 用于快速生成测试池."""
-    url = "https://push2.eastmoney.com/api/qt/clist/get"
-    params = {
-        "pn": 1, "pz": limit, "po": 1, "fid": "f6",       # f6 = 成交额排序
+        "pn": 1, "pz": limit, "po": 1, "fid": fid,
         "fs": "m:0+t:6,m:0+t:80,m:1+t:2,m:1+t:23",         # A股
-        "fields": "f12,f14,f2,f5,f6,f20",
+        "fields": "f12,f14,f2,f3,f5,f6,f20",
         "ut": "fa5fd1943c7b386f172d6893dbfba10b",
     }
     r = _SESSION.get(url, params=params, timeout=timeout)
     diff = r.json().get("data", {}).get("diff") or []
+    if isinstance(diff, dict):          # 部分 clist/get 响应变体是 {"0": {...}, "1": {...}}
+        diff = list(diff.values())
     return [{
         "code": d.get("f12"), "name": d.get("f14"),
-        "price": d.get("f2"), "volume": d.get("f5"),
+        "price": d.get("f2"), "pct_chg": (d.get("f3") or 0) / 100,
+        "volume": d.get("f5"),
         "amount": d.get("f6"), "market_cap": d.get("f20"),
     } for d in diff]
 
