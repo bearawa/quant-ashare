@@ -315,15 +315,22 @@ def list_stocks(markets: tuple[str, ...] = ("sh", "sz"),
     return out
 
 
-def scan_liquidity(codes: list[str], chunk: int = 20, sleep: float = 0.5,
-                   progress: bool = True, retries: int = 2) -> dict[str, float]:
-    """批量实时取成交额 (元), 用于流动性排名. 限速 <150/min 避免 429.
+def scan_liquidity(codes: list[str], chunk: int = 20, sleep: float = 1.1,
+                   progress: bool = True) -> dict[str, float]:
+    """批量实时取成交额 (元), 用于流动性排名.
 
-    之前一批(20只)请求失败就直接 continue 跳过, 不重试也不记录——实测复现过:
-    中芯国际/立讯精密/沪电股份/宁德时代这种全市场成交额前几十名的票, 因为恰好
-    落在某次失败的批次里, 直接从候选池排名里完全消失(不是排名低, 是压根没被
-    打分), 跟真实流动性毫无关系。这里加了重试, 且把最终仍失败、被丢弃的代码
-    显式打印出来 (不再是"悄悄没了"), 供后续排查.
+    之前 sleep 默认 0.5s (=120次/分钟), 但这个账号 realtime scope 实际限速是
+    60次/分钟(GET /v1/me 确认), 一直在超速——整个扫描过程中持续触发 429, 即使
+    _get() 内部已有 3 次指数退避重试, 仍有批次(20只一批)最终耗尽重试直接失败。
+    实测复现过: 中芯国际/立讯精密/沪电股份/宁德时代这种全市场成交额前几十名的
+    票, 因为恰好落在某次失败的批次里, 直接从候选池排名里完全消失(不是排名低,
+    是压根没被打分), 跟真实流动性毫无关系。
+
+    ⚠️ 不要在这里再加一层重试包 _get() —— _get() 自己已经对 429 做了
+    Retry-After 感知的退避重试, 外层重试会和内层退避相乘, 一个持续失败的批次
+    最多可能变成 3(外层)×3(内层)=9 次请求、几十秒退避, 实测把整个全市场扫描
+    从 ~6 分钟拖到 15+ 分钟仍未结束。真正的修法是从源头把请求速率降到限速以内
+    (sleep=1.1s ≈ 54次/分钟, 留安全余量), 而不是超速发送后指望重试兜底。
 
     Returns: {裸6位代码: 当日成交额}
     """
@@ -333,15 +340,9 @@ def scan_liquidity(codes: list[str], chunk: int = 20, sleep: float = 0.5,
     dropped: list[str] = []
     for i in range(0, len(syms), chunk):
         batch = syms[i:i + chunk]
-        payload = None
-        for attempt in range(retries + 1):
-            try:
-                payload = _get("/realtime", {"symbol": ",".join(batch)})
-                break
-            except KlineshareError:
-                if attempt < retries:
-                    time.sleep(sleep * (attempt + 1))
-        if payload is None:
+        try:
+            payload = _get("/realtime", {"symbol": ",".join(batch)})
+        except KlineshareError:
             dropped.extend(to_bare(s) for s in batch)
             time.sleep(sleep)
             continue
@@ -359,7 +360,7 @@ def scan_liquidity(codes: list[str], chunk: int = 20, sleep: float = 0.5,
             print(f"    流动性扫描 {i // chunk + 1}/{total} 批, 已收 {len(amt)}")
         time.sleep(sleep)
     if dropped:
-        print(f"    ⚠️ {len(dropped)} 只重试后仍取不到成交额, 已从排名中剔除: "
+        print(f"    ⚠️ {len(dropped)} 只取不到成交额, 已从排名中剔除: "
               f"{','.join(dropped[:20])}{'...' if len(dropped) > 20 else ''}")
     return amt
 
