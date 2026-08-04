@@ -249,19 +249,32 @@ def _build_universe(ks, args) -> list[str]:
         return DEFAULT_UNIVERSE
     if u.startswith("top"):
         n = int(u[3:] or 300)
-        # 当日缓存 (股票池当天不变, 避免每次重扫 ~260 次实时调用)
-        today = ks._get("/health") and __import__("datetime").date.today().isoformat()
+        # 缓存 (股票池按最近一个已收盘交易日的真实成交额算, 不要求当天日期精确匹配):
+        # scan_liquidity() 拉的是"当日实时累计成交额", 开盘前(如 08:50 早盘报告触发时)
+        # 几乎全市场都是 0, 排出来的"Top N"是噪音跟真实流动性无关(实测复现过: 中芯国际/
+        # 宁德时代/海康威视这种全市场成交额前几十名的票, 用开盘前时刻的数据排完全掉出
+        # Top800)。真正的修法是"什么时候扫"而不是"扫什么字段": 收盘后(如 15:05)扫一次
+        # 才是当天真实、稳定的成交额, 缓存下来给第二天开盘前的报告直接读, 不再当天开盘前
+        # 重新触发扫描。这里把"必须是今天日期"放宽成"4 天内(容纳跨周末)都算新鲜", 配合
+        # run_advisor.bat 里去掉 am 分支自己的刷新调用 + 新增收盘后 cron 刷新。
+        import datetime as _dt
+        today = _dt.date.today()
         cache = _ROOT / "output" / f"universe_top{n}.txt"
         if cache.exists() and not args.refresh_universe:
             head = cache.read_text(encoding="utf-8").splitlines()
-            if head and head[0] == f"# {today}":
-                codes = [x for x in head[1:] if x.strip()]
-                print(f"股票池: 成交额 Top{n} (命中当日缓存 {len(codes)} 只)")
-                return codes
+            if head and head[0].startswith("# "):
+                try:
+                    cached_date = _dt.date.fromisoformat(head[0][2:].strip())
+                except ValueError:
+                    cached_date = None
+                if cached_date and (today - cached_date).days <= 4:
+                    codes = [x for x in head[1:] if x.strip()]
+                    print(f"股票池: 成交额 Top{n} (命中缓存 {cached_date}, {len(codes)} 只)")
+                    return codes
         print(f"股票池: 成交额 Top{n} 大盘池 (100% klineshare, 首次需扫描全市场)...")
         codes = ks.top_liquid_universe(n)
         cache.parent.mkdir(exist_ok=True)
-        cache.write_text(f"# {today}\n" + "\n".join(codes), encoding="utf-8")
+        cache.write_text(f"# {today.isoformat()}\n" + "\n".join(codes), encoding="utf-8")
         print(f"  已缓存至 output/universe_top{n}.txt")
         return codes
     raise SystemExit(f"未知 --universe {args.universe}")
