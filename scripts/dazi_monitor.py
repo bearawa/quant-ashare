@@ -46,6 +46,9 @@ if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8")
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+from data_adapter import klineshare as ks  # noqa: E402
+
 STATE = ROOT / "output" / "real_positions" / "dazi_state.json"
 WATCHLIST = ROOT / "config" / "user_watchlist.yaml"
 TOP_CACHE = ROOT / "output" / "universe_top800.txt"
@@ -65,6 +68,11 @@ _UT = "fa5fd1943c7b386f172d6893dbfba10b"
 
 # ============ 东财接口封装 (requests → curl fallback) ============
 def _em_get(url: str, params: dict, retries: int = 2, timeout: int = 6) -> dict | None:
+    """非大陆 IP (如新加坡服务器) 访问 push2.eastmoney.com 会被 302 到
+    push2delay.eastmoney.com (东财自己的非大陆延迟行情策略, 实测延迟很小).
+    curl 必须带 -L 跟随重定向, 否则拿到的是空的 302 响应体 (曾经悄悄失败过);
+    -4 强制 IPv4, 该服务器 IPv6 出口不通, 默认 curl 走 IPv6 会直接连接失败.
+    """
     full = f"{url}?{urlencode(params)}"
     for attempt in range(retries):
         try:
@@ -78,7 +86,8 @@ def _em_get(url: str, params: dict, retries: int = 2, timeout: int = 6) -> dict 
             pass
         try:
             out = subprocess.run(
-                ["curl", "-s", "-A", _UA, "-H", "Referer: https://quote.eastmoney.com/",
+                ["curl", "-s", "-4", "-L", "-A", _UA,
+                 "-H", "Referer: https://quote.eastmoney.com/",
                  "--max-time", str(timeout), full],
                 capture_output=True, timeout=timeout + 2)   # bytes: 东财是 utf-8, 不能让 Windows 用 gbk 解
             if out.returncode == 0 and out.stdout:
@@ -138,7 +147,26 @@ def fetch_snapshot(code: str) -> Snapshot | None:
 
 
 def fetch_minutes(code: str) -> pd.DataFrame:
-    """今日 1 分钟 K: dt/open/close/high/low/volume(手)/amount(元)."""
+    """今日 1 分钟 K: dt/open/close/high/low/volume/amount(元).
+
+    klineshare 为主 (period=60, /v1/kline 无每日配额 300次/分钟, 实测数据正常).
+    push2his.eastmoney.com(东财分钟K)从本服务器网络路径不稳定 —— TLS 握手能
+    完整走完但 HTTP 请求发出去没有响应, 也出现过连接直接被拒, 两种失败模式都
+    实测复现过, 不是 -4/-L 这类客户端参数能修的 (与 push2/push2delay 的重定向
+    问题不同), 保留作兜底(如本地 Windows 跑, 那边东财直连本来就通).
+
+    注: klineshare volume 单位是股, 东财是手(100股), 相差100倍; 但下游只用
+    volume 算比率(量比), 比率跟单位无关, 不影响信号计算; amount(元)两边口径一致.
+    """
+    try:
+        kdf = ks.fetch_kline(code, period=60, count=50)
+        if not kdf.empty:
+            return kdf.rename(columns={"date": "dt"})[
+                ["dt", "open", "close", "high", "low", "volume", "amount"]]
+    except Exception as e:
+        logger_msg = f"klineshare 分钟K失败 ({e.__class__.__name__}), 尝试东财兜底"
+        print(f"  ⚠️ {logger_msg}")
+
     today = datetime.now().strftime("%Y%m%d")
     d = _em_get("https://push2his.eastmoney.com/api/qt/stock/kline/get",
                 {"secid": _secid(code), "ut": _UT,
