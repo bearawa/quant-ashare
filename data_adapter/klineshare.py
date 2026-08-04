@@ -278,40 +278,11 @@ def fetch_daily(code: str, start: str = "20200101", end: str = "20261231",
                "amount", "turnover", "pct_chg", "code"]]
 
 
-# ==================== 分时 ====================
-def fetch_trend(code: str, date: str | None = None,
-                timeout: int = 10) -> pd.DataFrame:
-    """当日/历史分时. date=YYYYMMDD 查历史交易日.
-
-    Returns: DataFrame[timestamp, price, avg_price, volume, turnover,
-                       high, low, change, change_percent]
-    """
-    params: dict = {"symbol": to_symbol(code)}
-    if date:
-        params["date"] = date
-    try:
-        payload = _get("/trend", params, timeout=timeout)
-    except KlineshareError:
-        return pd.DataFrame()
-    data = payload.get("data") or {}
-    ticks = data.get("data") if isinstance(data, dict) else data
-    df = pd.DataFrame(ticks or [])
-    if not df.empty:
-        df["code"] = to_bare(code)
-    return df
-
-
 # ==================== 涨停专题 (基础版每日试用 2 次) ====================
 def limit_up_pool(timeout: int = 10) -> pd.DataFrame:
     """当日盘中涨停数据 (实时). ⚠️ 基础版每日仅试用 2 次, 超限 403."""
     payload = _get("/limit-up", timeout=timeout)
     return pd.DataFrame(payload.get("data") or [])
-
-
-def limit_up_ladder(timeout: int = 10) -> list[dict]:
-    """连板天梯 (按连板高度分组). ⚠️ 基础版每日仅试用 2 次."""
-    payload = _get("/limit-up/ladder", timeout=timeout)
-    return payload.get("data") or []
 
 
 # ==================== 全市场列表 / 流动性 ====================
@@ -345,30 +316,51 @@ def list_stocks(markets: tuple[str, ...] = ("sh", "sz"),
 
 
 def scan_liquidity(codes: list[str], chunk: int = 20, sleep: float = 0.5,
-                   progress: bool = True) -> dict[str, float]:
+                   progress: bool = True, retries: int = 2) -> dict[str, float]:
     """批量实时取成交额 (元), 用于流动性排名. 限速 <150/min 避免 429.
+
+    之前一批(20只)请求失败就直接 continue 跳过, 不重试也不记录——实测复现过:
+    中芯国际/立讯精密/沪电股份/宁德时代这种全市场成交额前几十名的票, 因为恰好
+    落在某次失败的批次里, 直接从候选池排名里完全消失(不是排名低, 是压根没被
+    打分), 跟真实流动性毫无关系。这里加了重试, 且把最终仍失败、被丢弃的代码
+    显式打印出来 (不再是"悄悄没了"), 供后续排查.
 
     Returns: {裸6位代码: 当日成交额}
     """
     amt: dict[str, float] = {}
     syms = [to_symbol(c) for c in codes]
     total = (len(syms) + chunk - 1) // chunk
+    dropped: list[str] = []
     for i in range(0, len(syms), chunk):
-        try:
-            payload = _get("/realtime", {"symbol": ",".join(syms[i:i + chunk])})
-        except KlineshareError:
+        batch = syms[i:i + chunk]
+        payload = None
+        for attempt in range(retries + 1):
+            try:
+                payload = _get("/realtime", {"symbol": ",".join(batch)})
+                break
+            except KlineshareError:
+                if attempt < retries:
+                    time.sleep(sleep * (attempt + 1))
+        if payload is None:
+            dropped.extend(to_bare(s) for s in batch)
             time.sleep(sleep)
             continue
         data = payload.get("data") or []
         if isinstance(data, dict):
             data = [data]
+        got = set()
         for o in data:
             code = to_bare(o.get("symbol", ""))
             if code:
                 amt[code] = o.get("turnover") or 0.0
+                got.add(code)
+        dropped.extend(to_bare(s) for s in batch if to_bare(s) not in got)
         if progress and (i // chunk + 1) % 20 == 0:
             print(f"    流动性扫描 {i // chunk + 1}/{total} 批, 已收 {len(amt)}")
         time.sleep(sleep)
+    if dropped:
+        print(f"    ⚠️ {len(dropped)} 只重试后仍取不到成交额, 已从排名中剔除: "
+              f"{','.join(dropped[:20])}{'...' if len(dropped) > 20 else ''}")
     return amt
 
 
@@ -455,11 +447,6 @@ def health(timeout: int = 5) -> bool:
         return bool(_get("/health", timeout=timeout).get("success"))
     except KlineshareError:
         return False
-
-
-def permissions(timeout: int = 8) -> dict:
-    """当前 Key 的套餐 / scope / 限流摘要 (GET /v1/me)."""
-    return _get("/me", timeout=timeout)
 
 
 def _f(v) -> float | None:
