@@ -26,7 +26,7 @@ from market_regime.detector import MarketRegime
 from utils.logger import logger
 
 _ROOT = Path(__file__).resolve().parent.parent
-_TOP300_FILE = _ROOT / "output" / "universe_top300.txt"
+_TOP300_FILE = _ROOT / "output" / "universe_top800.txt"
 
 
 # 进程级 fallback 缓存 (无 streamlit 时)
@@ -69,12 +69,13 @@ def _fetch_index_df(days_back: int = 300) -> pd.DataFrame:
 def _fetch_stocks_snapshot(limit: int = 100) -> tuple[pd.DataFrame, float]:
     """拉 top-N 活跃股, 估算两市成交额 (亿元). klineshare 为主, 东财兜底.
 
-    klineshare 路径: 复用 refresh_universe_top300.py 每日维护的 output/universe_top300.txt
-    (当日成交额 Top300 代码池), 批量实时报价一次拿回 (~1-2s), 不受东财 hot_stocks
-    限频/连通性问题影响。
+    klineshare 路径: 复用 refresh_universe_top300.py 每日维护的 output/universe_top800.txt
+    (当日成交额 Top800 代码池, 取前 limit 只), 批量实时报价一次拿回 (~1-2s), 不受东财
+    hot_stocks 限频/连通性问题影响。
 
     注: amount 单位元, 与东财 hot_stocks 口径一致.
-    实际两市成交额 ~= top300 * 放大, 这里用 top300 × 缩放因子近似.
+    实际两市成交额 ~= top100 * 放大, 这里用 top100 (取前 limit 只) × 缩放因子近似
+    (缩放因子按 top100 校准, 不随候选池总规模变化).
     """
     try:
         if _TOP300_FILE.exists():

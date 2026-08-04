@@ -1,7 +1,7 @@
 """daily_advisor — 每日收盘后自动产出「明日操作参考」, 微信推送 + 存档 (长期无人值守).
 
 产出:
-    1. 股票推荐    : Top300+自选池 因子打分排序, Top-N 候选 (alpha 分数 + 驱动因子)
+    1. 股票推荐    : Top800+自选池 因子打分排序, Top-N 候选 (alpha 分数 + 驱动因子)
     2. 买入价位    : 参考买入区间 / 止损价 / 止盈价 / 入场时机条件 (按股价档自适应)
     3. 明日大盘分析: 指数 regime + 涨跌家数 + (LLM 文字展望, 见 --llm)
     4. 闭环回看    : 昨日推荐今日表现 → 命中率累计 (证明策略值不值得信)
@@ -212,7 +212,7 @@ def compute_quality_value(meta: dict, last_close) -> pd.Series:
 def sector_returns(ret: pd.Series, ind_map: dict, min_n: int = 3) -> dict[str, tuple[float, int]]:
     """按行业分组算候选池样本内当日平均涨跌幅. 展示用, 不进打分.
 
-    ⚠️ 这是候选池(约300+只)内的样本均值, 不是官方行业指数/全市场行业均值
+    ⚠️ 这是候选池(约800+只)内的样本均值, 不是官方行业指数/全市场行业均值
     (klineshare catalog 接口当前套餐 locked, 拿不到完整成分股列表).
     样本数 < min_n 的行业视为不可靠, 不产出均值 (避免单只股票撑起一个"行业均值"的假象).
     """
@@ -423,7 +423,9 @@ def build_report(date, session, recs, mq, outlook, review, name_map, macro_info=
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--scope", choices=["watch", "top", "both"], default="both")
+    ap.add_argument("--scope", choices=["watch", "top", "both"], default="top",
+                    help="候选池: top=成交额Top800(默认, 每日自动刷新); watch=固定自选池"
+                         "(config/user_watchlist.yaml, 已停用超3个月未更新); both=两者合并")
     ap.add_argument("--top", type=int, default=20, help="推荐数量 (Top10 太集中, 默认20)")
     ap.add_argument("--max-per-industry", type=int, default=2, help="行业中性: 同行业最多几只")
     ap.add_argument("--min-mcap-yi", type=float, default=40, help="微盘过滤: 流通市值<该值(亿)剔除")

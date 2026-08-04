@@ -48,7 +48,7 @@ if hasattr(sys.stdout, "reconfigure"):
 ROOT = Path(__file__).resolve().parent.parent
 STATE = ROOT / "output" / "real_positions" / "dazi_state.json"
 WATCHLIST = ROOT / "config" / "user_watchlist.yaml"
-TOP_CACHE = ROOT / "output" / "universe_top300.txt"
+TOP_CACHE = ROOT / "output" / "universe_top800.txt"
 
 # ---- .env 加载 (SERVERCHAN_SENDKEY 等) ----
 _env = ROOT / ".env"

@@ -1,4 +1,4 @@
-"""刷新 output/universe_top300.txt (当日成交额 Top300 大盘池).
+"""刷新 output/universe_top800.txt (当日成交额 Top800 大盘池).
 
 只做流动性扫描 + 写缓存, 不跑回测 (区别于 backtest_klineshare.py --refresh-universe
 会顺带跑完整回测)。命中当日缓存则秒退, 供 run_advisor.bat am 分支每天调一次。
@@ -30,9 +30,9 @@ def main() -> int:
 
     bt = _load_backtest_module()
     ks = bt._load_klineshare()
-    ns = argparse.Namespace(codes=None, universe="top300", refresh_universe=args.force)
+    ns = argparse.Namespace(codes=None, universe="top800", refresh_universe=args.force)
     codes = bt._build_universe(ks, ns)
-    print(f"universe_top300.txt 就绪, {len(codes)} 只")
+    print(f"universe_top800.txt 就绪, {len(codes)} 只")
     return 0
 
 
